@@ -1,238 +1,291 @@
-# CodeMate AI – Autonomous AI-Powered Coding Agent
+# CodeMate AI & DevFactory AI
 
-CodeMate AI is an autonomous, first-principles AI coding agent built from scratch in Python. It accepts high-level natural language programming tasks, plans execution steps, generates code, interacts with the local workspace using tools, executes scripts via controlled subprocesses, inspects execution streams (stdout/stderr/exit codes), and autonomously self-heals runtime and syntax errors using a closed-loop ReAct (Reason + Act + Observe) cycle.
+> **AIVAR Innovations Capstone — Project 1 & 2**
+> Pure-Python autonomous agent and multi-agent SDLC factory, built from first principles.
+> No LangChain, AutoGen, or CrewAI.
 
----
-
-## 1. Project Objectives & Problem Statement
-
-### The Problem
-Traditional LLMs operate in an open-loop, stateless manner: they generate code snippets but have no ability to execute, observe, or verify the validity of their output. When runtime errors or dependency bugs emerge, a human must manually copy tracebacks back into the chat. Furthermore, existing agentic frameworks (LangChain, AutoGen, CrewAI) obscure the underlying mechanics with excessive abstractions.
-
-### The Solution: CodeMate AI
-CodeMate AI implements an explicit, transparent ReAct control loop:
-1. **Autonomous Planning**: Deconstructs user tasks into discrete, verifiable actions with `update_plan` and `show_plan`.
-2. **First-Principles Tool Calling**: Direct integration with Groq API and tool-calling models (default: openai/gpt-oss-120b) without heavy framework dependencies.
-3. **Sandboxed Workspace**: All file modifications are restricted to an isolated `workspace/` directory with path traversal guards.
-4. **Controlled Subprocess Execution**: Scripts and allowlisted shell commands run in a sanitized child environment with strict execution timeouts and separate stdout/stderr capture.
-5. **Self-Correction Loop**: Execution failures produce structured diagnostic reports that the agent uses to patch code and re-verify until success or iteration limits are reached.
-6. **Safety & Stability Guards**: Repeated-failure detection (stops loops at 3 failures), output truncation (caps huge outputs at 4,000 chars), and conversation history compression (prevents token overflow).
 
 ---
 
-## 2. System Architecture
+## What it is
 
-```text
-+-------------------------------------------------------------------------+
-|                  User Interfaces: Streamlit UI or CLI                   |
-|   (Task Input | Action Summaries | Execution Logs | Workspace Preview)  |
-+------------------------------------+------------------------------------+
-                                     |
-                                     v
-+-------------------------------------------------------------------------+
-|                         Agent Controller (ReAct)                        |
-|   (History Compression | Repeated-Failure Guard | Diagnostics Analyzer) |
-+------------------+-----------------------------------+------------------+
-                   |                                   |
-                   v                                   v
-+--------------------------------------+   +------------------------------+
-|             LLM Gateway              |   |        Tool Registry         |
-|   (Groq API | Auto-Retry)            |   |   (Dispatcher & Schemas)     |
-+--------------------------------------+   +--------------+---------------+
-                                                          |
-                 +----------------------------------------+----------------------------------------+
-                 |                                                                                 |
-                 v                                                                                 v
-+-------------------------------------------------+                             +------------------------------------+
-|             File Management Tools               |                             |       Code Execution Engine        |
-| (create_file, read_file, edit_file, delete,     |                             | (execute_python, run_shell,        |
-|  list_files, search_files)                      |                             |  run_tests - subprocess, timeout)  |
-+------------------------+------------------------+                             +------------------+-----------------+
-                         |                                                                         |
-                         +--------------------------------+----------------------------------------+
-                                                          |
-                                                          v
-                                       +------------------------------------+
-                                       |       Sandboxed Workspace          |
-                                       |  (/workspace directory jail)       |
-                                       +------------------------------------+
+**Project 1 — CodeMate AI** is a single-agent autonomous coding assistant that:
+- Accepts a plain-English programming task.
+- Plans execution steps with `update_plan` / `show_plan`.
+- Writes files, executes Python scripts and shell commands, runs tests.
+- Self-diagnoses failures and patches code until all tests pass or the iteration budget is spent.
+- Uses a strict **ReAct** (Reason → Act → Observe) loop backed directly by the Groq API — no framework wrappers.
+
+**Project 2 — DevFactory AI** is a multi-agent SDLC assembly line that:
+- Decomposes an idea into a 7-stage pipeline: Requirements → Design → Development → Testing → Debugging → Review → Documentation.
+- Isolates each agent to a minimal, least-privilege toolset and sandboxed filesystem path.
+- Enforces 6 quality gates (G1–G6) before promoting artifacts to the next stage.
+- Records full structured observability (tokens, duration, traceability, findings) and generates a `RUN_REPORT.md`.
+- Provides a CLI (`factory.py`) and a live Streamlit dashboard with approval buttons.
+
+---
+
+## Architecture
+
+```
+┌────────────────────────────────────────────────────────────────────┐
+│                   User Interfaces                                  │
+│         Streamlit UI (app.py)  │  CLI (cli.py / factory.py)        │
+└────────────────────┬───────────┴───────────────────┬──────────────┘
+                     │                               │
+            Project 1│                      Project 2│
+                     ▼                               ▼
+┌───────────────────────────┐   ┌──────────────────────────────────────┐
+│    CodeMate Agent         │   │       DevFactory Orchestrator         │
+│  (agent/agent.py)         │   │  (devfactory/orchestrator/pipeline.py)│
+│                           │   │                                      │
+│  ┌──────────────────────┐ │   │  Requirements Analyst                │
+│  │   ReAct Loop         │ │   │      ↓  [Gate G1: unique IDs]        │
+│  │  LLM ↔ Tools ↔ Obs  │ │   │  Architect                           │
+│  │  Max N iterations    │ │   │      ↓  [Gate G2: manifest valid]    │
+│  └──────────────────────┘ │   │  Developer                           │
+│                           │   │      ↓  [Gate G3: compile + ruff]   │
+│  ┌──────────────────────┐ │   │  Tester                              │
+│  │  Groq LLM Client     │ │   │      ↓  [Gate G4: tests ≥70% cov]   │
+│  │  (llm_client.py)     │ │   │  Debugger ──┐ (max 3 cycles)        │
+│  │  Retry 429 & 5xx     │ │   │      ↑──────┘                       │
+│  └──────────────────────┘ │   │  Reviewer                            │
+│                           │   │      ↓  [Gate G5: 0 criticals]      │
+│  ┌──────────────────────┐ │   │  Documenter                          │
+│  │  Tool Registry       │ │   │      ↓  [Gate G6: docs complete]    │
+│  │  (tool_registry.py)  │ │   │                                      │
+│  │  File / Exec tools   │ │   │  ArtifactStore  │  EventLog          │
+│  └──────────────────────┘ │   │  RunMetrics     │  Traceability      │
+└───────────────────────────┘   └──────────────────────────────────────┘
+                     │                               │
+                     └───────────┬───────────────────┘
+                                 ▼
+                    ┌────────────────────────┐
+                    │   Groq API             │
+                    │   (openai/gpt-oss-120b)│
+                    │   Backoff: 429 & 5xx   │
+                    └────────────────────────┘
 ```
 
 ---
 
-## 3. Project Directory Structure
+## Quick Start
 
-```text
-CodeMate_AI/
-├── .env.example              # Template for environment variables and secrets
-├── .gitignore                # Excludes .env, venv/, caches, and workspace files
-├── README.md                 # Complete system documentation and viva guide
-├── requirements.txt          # Pinned core dependencies
-├── config.py                 # Central configuration and validation module
-├── app.py                    # Streamlit frontend dashboard
-├── cli.py                    # Interactive terminal chat CLI with approval prompts
-├── demo_agent.py             # Offline demonstration script
-├── demo_error_correction.py  # Demonstrates syntax, runtime, and timeout self-healing
-├── demo_live_selfcorrection.py # Live Groq API self-correction demonstration
-│
-├── agent/                    # Core agent reasoning & LLM communication
-│   ├── __init__.py           # Agent package exports
-│   ├── agent.py              # Autonomous ReAct agent controller with state tracker
-│   ├── diagnostics.py        # Traceback parser and actionable error diagnostics
-│   ├── prompts.py            # System prompts, few-shot templates, and error schemas
-│   └── llm_client.py         # Groq API client with auto-retry and schema formatting
-│
-├── tools/                    # Tool definitions and sandboxed execution boundaries
-│   ├── __init__.py           # Tools package exports
-│   ├── file_tools.py         # File CRUD, edit_file (surgical replace), search_files (grep)
-│   ├── execution_tool.py     # Controlled subprocess runner (execute_python, run_shell, run_tests)
-│   ├── code_executor.py      # Backward-compatible execution alias
-│   └── tool_registry.py      # Dynamic tool registration, schema generator, and dispatcher
-│
-├── ui/                       # Streamlit UI styling and dashboard components
-│   ├── __init__.py           # UI package exports
-│   ├── styles.py             # Dark developer theme CSS rules
-│   ├── views.py              # Timeline, telemetry metrics, and terminal views
-│   └── sidebar.py            # Sidebar navigation, history, and workspace explorer
-│
-├── workspace/                # Isolated directory where the agent creates & runs code
-│   └── .gitkeep
-│
-└── tests/                    # Comprehensive automated unit tests (100% passing)
-    ├── __init__.py
-    ├── test_config.py        # Configuration, environment variable, and path tests
-    ├── test_file_tools.py    # Path traversal, CRUD, and file overwrite approval tests
-    ├── test_executor.py      # Subprocess execution, timeouts, and credential scrub tests
-    ├── test_tool_registry.py # Tool registration and keyword dispatch tests
-    ├── test_agent_controller.py # ReAct loop execution, mocking, and self-correction tests
-    ├── test_agent_structure.py  # Schema formatting and controller architecture tests
-    ├── test_diagnostics.py   # Traceback categorization and suggestion tests
-    ├── test_llm_client.py    # LLM client parsing, authentication, and retry tests
-    ├── test_stage1_tools.py  # Stage 1 tools: edit_file, run_shell, search_files, run_tests, plan
-    ├── test_stage2_robustness.py # Stage 2: repeated-failure guard, truncation, history trimming
-    ├── test_stage3_safety_cli.py # Stage 3: demo mode safety banner, CLI functionality
-    └── test_ui.py            # Streamlit dashboard layout and session state tests
-```
+### Prerequisites
 
----
-
-## 4. File-by-File Explanation
-
-| File | Module / Responsibility |
-| :--- | :--- |
-| `config.py` | Validates `.env` variables, enforces positive numerical limits for `MAX_ITERATIONS`, `EXECUTION_TIMEOUT_SECONDS`, `MAX_TOOL_OUTPUT_CHARS`, and `MAX_HISTORY_MESSAGES`. |
-| `app.py` | Professional Streamlit dashboard displaying task inputs, action timelines, live terminal output, and workspace inspection. In demonstration mode, clearly indicates approval bypass. |
-| `cli.py` | Full-featured interactive terminal chat interface. Supports `/help`, `/files`, `/clear`, `/quit` and prompts for user approval before mutating workspace files or executing commands. |
-| `demo_live_selfcorrection.py` | Demonstrates real closed-loop error correction with the live Groq API without mock objects. |
-| `agent/agent.py` | Implements `CodeMateAgent` and `AgentExecutionState`. Manages conversation history compression, repeated-failure protection, and output truncation. |
-| `agent/diagnostics.py` | Analyzes stderr tracebacks, identifies exception classes (`SyntaxError`, `IndexError`, `ZeroDivisionError`), and provides actionable suggestions to the agent. |
-| `agent/prompts.py` | Contains `SYSTEM_PROMPT` guiding the model to plan first, make surgical replacements via `edit_file`, and run verification. |
-| `agent/llm_client.py` | Wraps Groq API with exponential backoff retry for network/rate-limit errors, and safely catches malformed JSON from the model. |
-| `tools/file_tools.py` | Safe file operations (`create_file`, `read_file`, `edit_file`, `search_files`, `list_files`, `delete_file`) jailed to `workspace/`. |
-| `tools/execution_tool.py` | Executes Python scripts (`execute_python`), allowlisted shell commands (`run_shell`), and pytest suites (`run_tests`) in a sanitized subprocess. |
-| `tools/tool_registry.py` | Central dynamic registry storing tool definitions, generating Groq function schemas, and dispatching validated calls. |
-| `ui/` | Modular Streamlit components (views, custom CSS styling, and sidebar). |
-| `tests/` | Comprehensive test suite covering all modules, security boundaries, and edge cases. |
-
----
-
-## 5. Agent Tools Reference
-
-| Tool Name | Parameters | Purpose & Safety Rules |
-| :--- | :--- | :--- |
-| `update_plan` | `steps: list[str]` | Stores a numbered task plan in `AgentExecutionState` and action logs. |
-| `show_plan` | (none) | Returns the current active plan. |
-| `create_file` | `filename`, `content`, `overwrite=False`, `approved=False` | Creates a new file. Requires `approved=True` if overwriting an existing file. |
-| `edit_file` | `filename`, `old_text`, `new_text`, `approved=False` | Replaces exactly one occurrence of `old_text` with `new_text`. Preferred over rewriting whole files. |
-| `read_file` | `filename` | Reads file content within `workspace/`. |
-| `search_files` | `pattern`, `directory=""` | Grep-like search across workspace files. Returns matching file, line number, and line content (capped at 50 matches). |
-| `list_files` | `directory=""` | Lists files and folders inside `workspace/`. |
-| `delete_file` | `filename`, `approved=False` | Deletes a file inside `workspace/`. Mandatory approval required. |
-| `execute_python` | `filename`, `approved=False`, `timeout=None` | Runs a Python script with timeout watchdog and sanitized environment. |
-| `run_shell` | `command`, `approved=False`, `timeout=None` | Runs an allowlisted command (`pytest`, `python`, `pip install`, `ls`, `cat`) without `shell=True`. Blocks tokens like `rm`, `sudo`, `curl`, `wget`, `|`, `;`, `&&`, `>`, `..`. |
-| `run_tests` | `path=""`, `approved=False`, `timeout=None` | Convenience wrapper that executes `pytest` and returns compact pass/fail counts and failed test names. |
-
----
-
-## 6. Installation & Quick Start
-
-### 1. Clone the Repository & Create Virtual Environment
 ```bash
-git clone https://github.com/janashree0512/CodeMate-AI.git
-cd CodeMate-AI
-python -m venv venv
-
-# Windows:
-venv\Scripts\activate
-# Linux/macOS:
-source venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env        # add GROQ_API_KEY=gsk_...
 ```
 
-### 2. Install Dependencies
+### Project 1 — Run the single agent
+
 ```bash
-pip install -r requirements.txt
-```
-
-### 3. Configure Environment Variables
-1. Obtain a free Groq API key from [Groq Console](https://console.groq.com/keys).
-2. Copy `.env.example` to `.env` and set your key:
-```bash
-# Windows:
-copy .env.example .env
-# Linux/macOS:
-cp .env.example .env
-```
-Edit `.env`:
-```env
-GROQ_API_KEY=gsk_your_actual_key_here
-MODEL_NAME=openai/gpt-oss-120b
-MAX_ITERATIONS=10
-EXECUTION_TIMEOUT_SECONDS=10
-REQUIRE_USER_APPROVAL=true
-WORKSPACE_DIR=workspace
-MAX_TOOL_OUTPUT_CHARS=4000
-MAX_HISTORY_MESSAGES=30
-```
-
-### 4. Run the Test Suite
-```bash
-python -m pytest tests/ -v
-```
-
-### 5. Launch User Interfaces
-
-**Option A: Streamlit Web Dashboard**
-```bash
+# Interactive Streamlit UI
 streamlit run app.py
-```
-Open `http://localhost:8501` in your browser.
 
-**Option B: Interactive Terminal CLI**
-```bash
-python cli.py
+# CLI
+python cli.py "Write a Python function that finds all prime numbers up to N using the Sieve of Eratosthenes, and test it with pytest."
 ```
-Use `/help`, `/files`, `/clear`, or type any task directly.
 
-**Option C: Live Self-Correction Demo**
+### Project 2 — Run the factory pipeline
+
 ```bash
-python demo_live_selfcorrection.py
+# Full 7-stage SDLC run
+python factory.py run "Build a URL shortener REST API with analytics"
+
+# With human approval gates after requirements and design
+python factory.py run "Build a task manager CLI" --approve-stages
+
+# Resume a failed run
+python factory.py run "Build a URL shortener REST API" --resume <run_id>
+
+# List past runs
+python factory.py list
+
+# Generate a run report
+python factory.py report <run_id>
+
+# Launch the live dashboard
+streamlit run devfactory/ui/app.py
 ```
-Demonstrates autonomous multi-turn bug diagnosis and patching on the live Groq API.
 
 ---
 
-## 7. Known Limitations & Security Model
+## Example Run
 
-CodeMate AI implements defense-in-depth isolation for local development:
-- **Subprocess Isolation**: Commands and scripts run in isolated subprocesses (`shell=False`, `cwd=workspace/`) with stripped environment variables (`GROQ_API_KEY`, tokens, and credentials removed).
-- **Workspace Jailing**: Path resolution ensures all file reads, writes, edits, and shell arguments remain confined strictly to `workspace/`.
-- **Static AST Analysis**: Python scripts undergo static AST scans rejecting imports of dangerous modules (`subprocess`, `socket`, `shutil`, `ctypes`), process execution calls (`os.system`, `os.popen`), dynamic code evaluation (`eval`, `exec`), and path traversal in `open()`.
-- **Command Allowlists**: Shell commands are restricted to `python` (scripts in workspace or `-m pytest`), `pytest` (safe flags), `pip install` (clean package names only), and cross-platform sandboxed `ls` / `cat`.
+```
+$ python factory.py run "Build a library management REST API for books, patrons, and loans"
 
-### Limitations of Local Subprocess Sandboxing
-While application-level restrictions and AST checks effectively mitigate common escape and injection vectors:
-1. **OS Kernel Sharing**: Subprocesses share the host OS kernel and filesystem namespace. Highly determined or novel C-extension / memory exploits cannot be guaranteed blocked solely at the Python runtime level.
-2. **Production Recommendations**: For untrusted multi-tenant or enterprise environments, local subprocess execution should be complemented or replaced with:
-   - **Containerization**: Ephemeral Docker or Podman containers per execution session with read-only root filesystems and dropped capabilities (`--cap-drop=ALL`).
-   - **MicroVMs**: Hardware-isolated lightweight microVMs (e.g., AWS Firecracker, gVisor, or Fly Machines) offering dedicated kernel boundaries.
-   - **Network Namespaces**: Hard network isolation (`--network none`) preventing all outbound network access.
+[Stage 1/7] Requirements Analyst ...  PASSED  (R-001..R-005, 5 acceptance criteria)
+[Stage 2/7] Architect            ...  PASSED  (8 files, 3 endpoints, 2 models)
+[Stage 3/7] Developer            ...  PASSED  (ruff OK, all 8 files compile)
+[Stage 4/7] Tester               ...  PASSED  (13 tests, 71% coverage)
+[Stage 5/7] Debugger             ...  SKIPPED (0 failures)
+[Stage 6/7] Reviewer             ...  PASSED  (0 critical, 2 minor findings)
+[Stage 7/7] Documenter           ...  PASSED  (README.md + docs/ARCHITECTURE.md)
+
+✅ Pipeline completed in 59s  |  99,735 tokens  |  Run ID: run_library_api
+   Report: runs/run_library_api/RUN_REPORT.md
+```
+
+---
+
+## Agents Table (DevFactory)
+
+| Agent | Reads | Writes | Allowed Tools |
+|:------|:------|:-------|:-------------|
+| **Requirements Analyst** | Idea (string) | `requirements.md`, `requirements.json` | `create_file`, `read_file`, `update_plan` |
+| **Architect** | `requirements.json` | `design.md`, `manifest.json` | `create_file`, `read_file`, `update_plan` |
+| **Developer** | `manifest.json`, `design.md` | `src/` only | `create_file`, `edit_file`, `read_file`, `list_files`, `execute_python`, `run_shell` |
+| **Tester** | `requirements.json`, `manifest.json`, `src/` | `tests/` only | `create_file`, `edit_file`, `read_file`, `run_tests` |
+| **Debugger** | `test_report.json`, `src/`, tracebacks | `src/` only (no tests!) | `edit_file`, `read_file`, `execute_python` |
+| **Reviewer** | `src/`, `tests/` | `review.json`, `review.md` (read-only on code) | `read_file`, `list_files`, `create_file` |
+| **Documenter** | All artifacts | `README.md`, `docs/` | `create_file`, `read_file`, `list_files` |
+
+---
+
+## Quality Gates
+
+| Gate | Stage | Condition | On Failure |
+|:-----|:------|:----------|:-----------|
+| **G1** | Requirements | Unique requirement IDs, ≥1 acceptance criterion each | Retry analyst (max 2) |
+| **G2** | Design | All file paths in `src/` or `tests/`, every R-xxx mapped | Retry architect (max 2) |
+| **G3** | Development | All `.py` files compile (`py_compile`), `ruff` clean | Developer patches and retries |
+| **G4** | Testing | All tests pass, line coverage ≥ 70% | Enter Debugger loop (max 3 cycles) |
+| **G5** | Review | Zero critical security findings | Send criticals back to Developer, re-run Tester |
+| **G6** | Documentation | `README.md` and `docs/` exist with setup/usage/tests sections | Retry documenter |
+
+---
+
+## Safety Model
+
+**What is enforced at runtime:**
+
+| Control | Implementation |
+|:--------|:---------------|
+| Workspace jail | `resolve_safe_path()` — every file operation resolves against `workspace_dir` and raises `PermissionError` on escape attempts |
+| Approval gate | `require_user_approval=True` blocks overwrites and new-file creation until `approved=True` is set by the agent controller (never by the model) |
+| AST security scan | All `.py` targets (`execute_python`, `run_tests`, `run_shell`) are AST-scanned before execution for `eval`, `exec`, `__import__`, `subprocess` with literal shell strings |
+| Shell allowlist | `run_shell` only permits commands from an explicit allowlist (`py_compile`, `pip install <safe-name>`, `ruff`, `pytest`) |
+| Secret redaction | All logs and reports pass through `redact_secrets()` — API keys matching `gsk_[A-Za-z0-9]{40,}` are masked as `gsk_...xxxx` |
+| Agent filesystem isolation | Each DevFactory agent's `writable_dirs` is enforced; writes outside the allowed set raise `PermissionError` |
+| Model trust boundary | `approved` values supplied by the model in tool call arguments are **ignored**; the agent controller sets `approved` from its own decision |
+
+**Known Limits** — see [docs/SAFETY.md](docs/SAFETY.md).
+
+---
+
+## Limitations (Honest)
+
+1. **Groq free-tier rate limits** — The `openai/gpt-oss-120b` model has a 200,000 tokens-per-day limit on the on-demand tier. Complex factory runs (~100k tokens) can exhaust the daily quota; the harness backs off and checkpoints progress.
+2. **No persistent state across process restarts** — The agent's conversation history lives in memory; a crash loses the context. DevFactory partially mitigates this with `--resume` and `state.json`.
+3. **AST scan is best-effort** — The scanner catches common dangerous patterns but is not a formal security verifier. Code that dynamically imports modules or uses obfuscated strings is not caught.
+4. **Model may hallucinate** — The agent uses the model's own judgment to plan and generate code. Quality gates catch failures, but there is no formal correctness proof.
+5. **Single-model dependency** — Both systems depend on `openai/gpt-oss-120b` on Groq. The model family and provider are configurable via `--model`, but no fallback provider is implemented.
+6. **Coverage gate is a floor, not a ceiling** — G4 requires ≥ 70% line coverage but does not validate test quality or mutation coverage.
+
+---
+
+## Evaluation Summary
+
+Full results in [docs/EVALUATION.md](docs/EVALUATION.md).
+
+| Idea | Complexity | System A (CodeMate) | System B (DevFactory) |
+|:-----|:-----------|:--------------------|:----------------------|
+| Expense Tracker CLI | low | ❌ Groq tool-call JSON parse error | ❌ Rate-limited (TPD exhausted) |
+| Library Management REST API | high | ❌ Rate-limited (TPD exhausted after prior runs) | ✅ 13/13 tests, 71% cov, 100% reqs |
+
+> **Why only two rows?** The evaluation was run against the Groq on-demand free tier (200k TPD). After the Library API runs consumed the daily quota, remaining benchmarks hit the rate limit. All failures are reported honestly with real error messages — no results are fabricated. Run with `python benchmarks/evaluate.py --resume` after the quota resets (UTC midnight) to complete remaining benchmarks.
+
+---
+
+## Project Structure
+
+```
+CodeMate_AI/
+├── agent/                        # Project 1 — single-agent core
+│   ├── agent.py                  # ReAct loop controller
+│   ├── llm_client.py             # Groq API gateway
+│   ├── diagnostics.py            # Traceback parser & structured reports
+│   └── prompts.py                # System prompt
+├── tools/                        # Shared tool implementations
+│   ├── file_tools.py             # Sandboxed file operations
+│   ├── execution_tool.py         # Python + shell execution engine
+│   └── tool_registry.py          # Schema generation & dispatcher
+├── devfactory/                   # Project 2 — multi-agent factory
+│   ├── agents/                   # One module per agent
+│   │   ├── base.py               # AgentSpec + BaseAgent
+│   │   ├── requirements.py       # Requirements Analyst
+│   │   ├── design.py             # Architect
+│   │   ├── coding.py             # Developer
+│   │   ├── testing.py            # Tester
+│   │   ├── debugging.py          # Debugger
+│   │   ├── review.py             # Code Reviewer
+│   │   └── documenter.py         # Documenter
+│   ├── artifacts/                # Typed data models + store
+│   │   ├── models.py             # Requirement, DesignManifest, TestReport, ...
+│   │   ├── store.py              # ArtifactStore (JSON + markdown I/O)
+│   │   └── validators.py         # G1 & G2 validators
+│   ├── orchestrator/             # Pipeline state machine
+│   │   ├── pipeline.py           # FactoryPipeline (7 stages)
+│   │   ├── gates.py              # Quality gate functions G1–G6
+│   │   ├── state.py              # Persistent run state (state.json)
+│   │   └── traceability.py       # Requirement → test traceability matrix
+│   ├── observability/            # Metrics, events, reports
+│   │   ├── events.py             # Structured event log (events.jsonl)
+│   │   ├── metrics.py            # Token/duration/iteration aggregation
+│   │   ├── redaction.py          # Secret masking in logs & reports
+│   │   └── report.py             # RUN_REPORT.md generator
+│   ├── prompts/                  # Agent system prompts (Markdown)
+│   └── ui/                       # Streamlit dashboard
+│       └── app.py
+├── benchmarks/                   # Evaluation harness
+│   ├── ideas.json                # 4 benchmark tasks (low→very_high)
+│   └── evaluate.py               # A vs B comparison runner
+├── docs/                         # Formal documentation
+│   ├── ARCHITECTURE.md           # Deep-dive system design
+│   ├── SAFETY.md                 # Threat model & known limits
+│   ├── EVALUATION.md             # Benchmark results
+│   └── adr/                      # Architecture Decision Records
+│       ├── ADR-001-no-frameworks.md
+│       ├── ADR-002-typed-artifacts.md
+│       ├── ADR-003-least-privilege-agents.md
+│       ├── ADR-004-quality-gates.md
+│       ├── ADR-005-human-approval.md
+│       └── ADR-006-vendored-core.md
+├── tests/                        # Full test suite (241 tests, 1 skipped)
+├── runs/                         # Git-ignored agent run outputs
+├── workspace/                    # Git-ignored agent workspace
+├── app.py                        # Streamlit UI (Project 1)
+├── cli.py                        # CLI entry point (Project 1)
+├── factory.py                    # CLI entry point (Project 2)
+├── config.py                     # Shared configuration dataclass
+├── ruff.toml                     # Linter configuration
+├── pytest.ini                    # Test configuration with coverage
+├── requirements.txt              # Runtime dependencies
+├── requirements-dev.txt          # Development dependencies
+├── LICENSE                       # MIT License
+└── SECURITY.md                   # Responsible disclosure policy
+```
+
+---
+
+## Running Tests
+
+```bash
+# Full suite (all mocked — no API key needed)
+python -m pytest tests -q
+
+# With coverage report
+python -m pytest tests --cov=. --cov-report=term-missing -q
+
+# Lint
+python -m ruff check .
+```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

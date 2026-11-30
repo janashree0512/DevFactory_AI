@@ -1,0 +1,261 @@
+"""
+devfactory/agents/debugging.py
+==============================
+
+Debugger Agent for DevFactory AI.
+Responsible for:
+- Reading test_report.json and failure tracebacks
+- Diagnosing errors with structured diagnostics (reusing agent/diagnostics.py)
+- Applying minimal, safe bug fixes strictly within src/ using edit_file
+- Filing structured disputes if a test is considered incorrect
+- Strictly prohibited from modifying files in tests/
+"""
+
+import json
+import time
+from dataclasses import replace
+from typing import Any, Union
+
+from agent.agent import AgentResult
+from agent.diagnostics import DiagnosticReport, parse_execution_error
+from config import DEFAULT_MODEL, load_config
+from devfactory.agents.base import AgentContext, AgentSpec, BaseAgent, DevFactoryCodeMateAgent
+from devfactory.artifacts.models import AgentOutcome, TestReport
+from devfactory.artifacts.store import ArtifactStore
+
+
+def create_debugger_agent(model: str = DEFAULT_MODEL) -> "DebuggerAgent":
+    """Factory creating a least-privileged Debugger Agent."""
+    spec = AgentSpec(
+        name="debugger",
+        system_prompt_path="devfactory/prompts/debugger.md",
+        allowed_tools=[
+            "create_file",
+            "edit_file",
+            "read_file",
+            "list_files",
+            "search_files",
+            "execute_python",
+            "run_shell"
+        ],
+        writable_dirs=["src/"],  # STRICTLY src/ only! Cannot write to tests/
+        model=model,
+        max_iterations=10,
+        max_history_messages=12
+    )
+    return DebuggerAgent(spec)
+
+
+class DebuggerAgent(BaseAgent):
+    """
+    Autonomous debugging agent that repairs defects in application source code (src/)
+    in response to test failures, or files disputes if tests are incorrect.
+    """
+
+    def diagnose_failure(self, failure: dict[str, Any]) -> DiagnosticReport:
+        """
+        Use CodeMate error diagnostics to parse test failure traceback.
+        """
+        traceback_str = failure.get("traceback", "")
+        error_str = failure.get("error", "")
+        diag = parse_execution_error(
+            stdout="",
+            stderr=traceback_str or error_str,
+            exit_code=1,
+            timed_out=False
+        )
+        return diag
+
+    def file_dispute(
+        self,
+        test_name: str,
+        reasoning: str,
+        store: ArtifactStore
+    ) -> dict[str, Any]:
+        """
+        Record a formal dispute against a test without modifying test files.
+        """
+        dispute_entry = {
+            "test": test_name,
+            "reasoning": reasoning,
+            "status": "pending_tester_review",
+            "timestamp": time.time()
+        }
+        disputes_file = store.artifacts_dir / "disputes.json"
+        existing_disputes: list[dict[str, Any]] = []
+        if disputes_file.exists():
+            try:
+                existing_disputes = json.loads(disputes_file.read_text(encoding="utf-8"))
+            except Exception:
+                existing_disputes = []
+
+        existing_disputes.append(dispute_entry)
+        store.save_json("disputes.json", existing_disputes)
+        return dispute_entry
+
+    def run(self, ctx: Union[AgentContext, dict[str, Any]]) -> AgentOutcome:
+        """
+        Execute debugging flow on reported test failures.
+        """
+        if isinstance(ctx, dict):
+            store = ctx.get("store") or ArtifactStore(run_id=ctx.get("run_id", "default_run"))
+            context = AgentContext(
+                run_id=ctx.get("run_id", "default_run"),
+                task=ctx.get("task", ""),
+                store=store,
+                stage=ctx.get("stage", "debugging"),
+                event_logger=ctx.get("event_logger"),
+                config=ctx.get("config"),
+                llm_client=ctx.get("llm_client"),
+                state=ctx.get("state", {})
+            )
+        else:
+            context = ctx
+
+        # Check for test report
+        test_report_dict = context.state.get("test_report")
+        if not test_report_dict:
+            report_path = context.store.artifacts_dir / "test_report.json"
+            if report_path.exists():
+                try:
+                    test_report_dict = json.loads(report_path.read_text(encoding="utf-8"))
+                except Exception:
+                    test_report_dict = None
+
+        if not test_report_dict:
+            return AgentOutcome(
+                success=True,
+                artifacts={"message": "No test_report.json found; nothing to debug."},
+                tokens=0,
+                iterations=0,
+                correction_attempts=0,
+                duration=0.0
+            )
+
+        test_report = TestReport.from_dict(test_report_dict)
+        if test_report.failed == 0 and not test_report.failures:
+            return AgentOutcome(
+                success=True,
+                artifacts={"message": "All tests passed; no debugging required."},
+                tokens=0,
+                iterations=0,
+                correction_attempts=0,
+                duration=0.0
+            )
+
+        start_time = time.perf_counter()
+        project_dir = context.store.project_dir
+        base_cfg = context.config or load_config(strict_api_key=False)
+
+        agent_config = replace(
+            base_cfg,
+            workspace_dir=project_dir,
+            model_name=self.spec.model,
+            max_iterations=self.spec.max_iterations,
+            max_history_messages=self.spec.max_history_messages,
+            max_tool_output_chars=8000,
+            require_user_approval=False
+        )
+
+        scoped_registry = self.build_scoped_registry(agent_config)
+        system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
+
+        total_tokens = 0
+        total_iterations = 0
+        disputes_raised: list[dict[str, Any]] = []
+        patched_files: list[str] = []
+
+        if context.event_logger:
+            context.event_logger.log(
+                stage=context.stage,
+                agent=self.spec.name,
+                event_type="debugger_start",
+                details={"failures_count": len(test_report.failures)}
+            )
+
+        # Check if caller specified test disputes explicitly in state (e.g., test simulation)
+        force_disputes = context.state.get("disputed_tests", [])
+
+        for failure in test_report.failures:
+            test_name = failure.get("test", "unknown_test")
+            diag: DiagnosticReport = self.diagnose_failure(failure)
+
+            # Check if this test is marked as disputed
+            if test_name in force_disputes or "dispute" in failure.get("error", "").lower():
+                reason = failure.get("dispute_reason") or (
+                    f"Test '{test_name}' asserts behavior contrary to specifications."
+                )
+                disp = self.file_dispute(test_name, reason, context.store)
+                disputes_raised.append(disp)
+                if context.event_logger:
+                    context.event_logger.log(
+                        stage=context.stage,
+                        agent=self.spec.name,
+                        event_type="dispute_raised",
+                        details={"test": test_name, "reasoning": reason}
+                    )
+                continue
+
+            # Format targeted debug task prompt for this failure
+            debug_task = (
+                f"Diagnose and fix the following failing test in the source code:\n\n"
+                f"Failing Test: {test_name}\n"
+                f"Diagnostic Category: {diag.category}\n"
+                f"Diagnostic Exception: {diag.exception_name} ({diag.exception_message})\n"
+                f"Likely Location: File '{diag.failed_file}', Line {diag.failed_line}\n"
+                f"Suggestion: {diag.actionable_suggestion}\n\n"
+                f"Traceback Summary:\n{diag.traceback_summary[:1500]}\n\n"
+                f"RULES:\n"
+                f"1. You may ONLY edit source files inside 'src/' using 'edit_file'.\n"
+                f"2. You are STRICTLY FORBIDDEN from editing any test file inside 'tests/'.\n"
+                f"3. Apply the minimal patch needed to resolve the defect without breaking existing behavior."
+            )
+
+            debug_agent = DevFactoryCodeMateAgent(
+                system_prompt=system_prompt,
+                config=agent_config,
+                registry=scoped_registry,
+                llm_client=context.llm_client,
+                auto_approve=True
+            )
+
+            res: AgentResult = debug_agent.run(debug_task, max_iterations=self.spec.max_iterations)
+            total_tokens += res.total_tokens
+            total_iterations += res.iterations
+
+            # Extract any files modified in src/
+            for action in debug_agent.state.action_logs:
+                tool_name = action.get("tool")
+                tool_args = action.get("arguments", {})
+                if tool_name in {"edit_file", "create_file"}:
+                    fname = tool_args.get("filename") or tool_args.get("path")
+                    if fname and fname not in patched_files:
+                        patched_files.append(fname)
+
+        elapsed = time.perf_counter() - start_time
+        success = (len(disputes_raised) > 0 or len(patched_files) > 0)
+
+        if context.event_logger:
+            context.event_logger.log(
+                stage=context.stage,
+                agent=self.spec.name,
+                event_type="debugger_finish",
+                details={
+                    "patched_files": patched_files,
+                    "disputes_raised": len(disputes_raised),
+                    "tokens": total_tokens,
+                    "iterations": total_iterations
+                }
+            )
+
+        return AgentOutcome(
+            success=success,
+            artifacts={
+                "patched_files": patched_files,
+                "disputes_raised": disputes_raised
+            },
+            tokens=total_tokens,
+            iterations=total_iterations,
+            correction_attempts=0,
+            duration=round(elapsed, 2)
+        )

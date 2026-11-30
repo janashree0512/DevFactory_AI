@@ -9,9 +9,10 @@ Demonstrates the 3 required scenarios:
 """
 
 from unittest.mock import MagicMock
-from config import load_config
-from agent.agent import CodeMateAgent, AgentResult
+
+from agent.agent import AgentResult, CodeMateAgent
 from agent.llm_client import LLMResponse, ToolCallRequest
+from config import load_config
 from tools.tool_registry import create_default_registry
 
 

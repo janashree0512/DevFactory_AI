@@ -17,14 +17,13 @@ Demonstration workflow:
 """
 
 import sys
-import os
 from pathlib import Path
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from config import load_config, ConfigurationError
 from agent.agent import CodeMateAgent
+from config import ConfigurationError, load_config
 from tools.tool_registry import create_default_registry
 
 
@@ -45,7 +44,7 @@ def main():
         print("  3. Run: python demo_live_selfcorrection.py\n")
         sys.exit(0)
 
-    print(f"\n[Configuration Loaded]")
+    print("\n[Configuration Loaded]")
     print(f"  Model: {config.model_name}")
     print(f"  Workspace: {config.workspace_dir}")
     print(f"  Max Iterations: {config.max_iterations}")

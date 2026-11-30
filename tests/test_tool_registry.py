@@ -5,7 +5,8 @@ and structured error reporting for unknown tools or bad arguments.
 """
 
 import pytest
-from config import Config, DEFAULT_MODEL
+
+from config import DEFAULT_MODEL, Config
 from tools.tool_registry import ToolRegistry, create_default_registry
 
 
@@ -116,7 +117,8 @@ class TestDefaultRegistryIntegration:
         create_res = registry.dispatch(
             "create_file",
             filename="main.py",
-            content="print('Dispatched via Registry!')"
+            content="print('Dispatched via Registry!')",
+            approved=True
         )
         assert create_res["success"] is True
 
@@ -129,6 +131,20 @@ class TestDefaultRegistryIntegration:
         assert exec_res["success"] is True
         assert exec_res["exit_code"] == 0
         assert "Dispatched via Registry!" in exec_res["stdout"]
+
+    def test_get_groq_schemas_optional_int_mapping(self):
+        registry = ToolRegistry()
+
+        def tool_with_optional(name: str, timeout: int | None = None, count: int = 10) -> dict:
+            return {"success": True}
+
+        registry.register("sample_tool", "Tool with optional int", tool_with_optional)
+        schemas = registry.get_groq_schemas()
+        assert len(schemas) == 1
+        props = schemas[0]["function"]["parameters"]["properties"]
+        assert props["timeout"]["type"] == "integer"
+        assert props["count"]["type"] == "integer"
+        assert props["name"]["type"] == "string"
 
     def test_get_groq_schemas_format(self, test_config):
         registry = create_default_registry(config=test_config)

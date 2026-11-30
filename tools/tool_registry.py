@@ -15,13 +15,21 @@ Key Responsibilities:
 """
 
 import inspect
+import types
 import typing
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 from config import Config
-from tools.file_tools import create_file, delete_file, edit_file, list_files, read_file, search_files
 from tools.execution_tool import execute_python, run_shell, run_tests
+from tools.file_tools import (
+    create_file,
+    delete_file,
+    edit_file,
+    list_files,
+    read_file,
+    search_files,
+)
 
 
 @dataclass
@@ -98,21 +106,31 @@ class ToolRegistry:
 
                 ann = param.annotation
                 origin = typing.get_origin(ann)
+                # Handle both typing.Optional[X] / typing.Union[X, None]
+                # and the Python 3.10+ `X | None` syntax (types.UnionType).
+                is_union = origin is typing.Union
+                if not is_union and isinstance(ann, types.UnionType):
+                    is_union = True
+                if is_union:
+                    union_args = [a for a in typing.get_args(ann) if a is not type(None)]
+                    if len(union_args) == 1:
+                        ann = union_args[0]
+                        origin = typing.get_origin(ann)
 
-                if ann == int:
+                if ann is int:
                     prop = {"type": "integer", "description": f"Parameter: {param_name}"}
-                elif ann == bool:
+                elif ann is bool:
                     prop = {"type": "boolean", "description": f"Parameter: {param_name}"}
-                elif ann == float:
+                elif ann is float:
                     prop = {"type": "number", "description": f"Parameter: {param_name}"}
-                elif ann == list or origin in (list, typing.List, typing.Sequence):
+                elif ann is list or origin in (list, typing.List, typing.Sequence):
                     args = typing.get_args(ann)
                     item_type = "string"
-                    if args and args[0] == int:
+                    if args and args[0] is int:
                         item_type = "integer"
-                    elif args and args[0] == bool:
+                    elif args and args[0] is bool:
                         item_type = "boolean"
-                    elif args and args[0] == float:
+                    elif args and args[0] is float:
                         item_type = "number"
                     prop = {
                         "type": "array",

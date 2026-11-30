@@ -1,0 +1,342 @@
+"""
+factory.py - DevFactory AI Command-Line Interface
+=================================================
+
+CLI entrypoint for running the DevFactory SDLC multi-agent pipeline,
+listing execution history, and generating comprehensive run reports.
+
+Commands:
+    python factory.py run "idea" [--approve-stages] [--model M] [--max-tokens N] [--resume RUN_ID]
+    python factory.py list [--base-dir runs]
+    python factory.py report RUN_ID [--base-dir runs]
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from config import DEFAULT_MODEL
+from devfactory.artifacts.store import ArtifactStore
+from devfactory.observability.metrics import collect_run_metrics, save_run_metrics
+from devfactory.observability.report import generate_run_report
+from devfactory.orchestrator.pipeline import FactoryPipeline, PipelineConfig
+from devfactory.orchestrator.state import STAGES
+
+# ---------------------------------------------------------------------------
+# ANSI Terminal Colors
+# ---------------------------------------------------------------------------
+
+class TermColor:
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    RED = "\033[91m"
+    GREEN = "\033[92m"
+    YELLOW = "\033[93m"
+    BLUE = "\033[94m"
+    MAGENTA = "\033[95m"
+    CYAN = "\033[96m"
+    WHITE = "\033[97m"
+
+    @classmethod
+    def enabled(cls) -> bool:
+        """Check if terminal supports colors (enabled on Windows 10+ and standard tty)."""
+        if os.name == "nt":
+            # Enable Windows virtual terminal processing
+            try:
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 7)
+                return True
+            except Exception:
+                pass
+        return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+
+    @classmethod
+    def c(cls, text: str, color: str) -> str:
+        if cls.enabled():
+            return f"{color}{text}{cls.RESET}"
+        return text
+
+
+# Stage titles and agent mappings derived directly from canonical STAGES constant
+_STAGE_TITLES_AGENTS = {
+    "requirements": ("Requirements", "RequirementsAgent"),
+    "design": ("Architecture & Design", "DesignAgent"),
+    "development": ("Development", "DeveloperAgent"),
+    "testing": ("Testing", "TesterAgent"),
+    "debugging": ("Debugging Loop", "DebuggerAgent"),
+    "review": ("Code Review", "ReviewerAgent"),
+    "documentation": ("Documentation", "DocumenterAgent"),
+}
+STAGE_DISPLAY_META = {
+    stg: (f"{idx}/{len(STAGES)}", _STAGE_TITLES_AGENTS[stg][0], _STAGE_TITLES_AGENTS[stg][1])
+    for idx, stg in enumerate(STAGES, start=1)
+}
+
+
+# ---------------------------------------------------------------------------
+# Subcommand Handlers
+# ---------------------------------------------------------------------------
+
+def handle_list_command(base_dir: str | None = None) -> int:
+    """List all previous and active DevFactory runs with colored status indicators."""
+    runs_dir = Path(base_dir) if base_dir else Path("runs")
+    if not runs_dir.exists():
+        print(TermColor.c("No runs directory found.", TermColor.YELLOW))
+        return 0
+
+    run_dirs = [d for d in runs_dir.iterdir() if d.is_dir() and (d / "state.json").exists()]
+    if not run_dirs:
+        print(TermColor.c("No runs found in runs/ directory.", TermColor.YELLOW))
+        return 0
+
+    run_dirs.sort(key=lambda d: (d / "state.json").stat().st_mtime, reverse=True)
+
+    print()
+    print(TermColor.c("==========================================================================================", TermColor.CYAN))
+    print(TermColor.c(" DevFactory AI - Execution Run History", TermColor.BOLD + TermColor.CYAN))
+    print(TermColor.c("==========================================================================================", TermColor.CYAN))
+    print(f"{'STATUS':<14} {'RUN ID':<26} {'STAGE':<18} {'TOKENS':<10} {'TIME':<8} {'PRODUCT IDEA'}")
+    print("-" * 90)
+
+    for rdir in run_dirs:
+        state_file = rdir / "state.json"
+        try:
+            with open(state_file, encoding="utf-8") as f:
+                sdata = json.load(f)
+        except Exception:
+            continue
+
+        run_id = sdata.get("run_id", rdir.name)
+        status_raw = sdata.get("status", "unknown").upper()
+        stage_raw = sdata.get("current_stage", "completed")
+        tokens = sdata.get("total_tokens", 0)
+        dur = float(sdata.get("total_duration", 0.0))
+        idea = sdata.get("idea", "")
+        idea_snippet = (idea[:30] + "...") if len(idea) > 33 else idea
+
+        if status_raw == "COMPLETED":
+            status_badge = TermColor.c("[✓ COMPLETED]", TermColor.GREEN)
+        elif status_raw in {"FAILED", "STOPPED_BUDGET"}:
+            status_badge = TermColor.c("[✗ FAILED]", TermColor.RED)
+        elif status_raw == "STOPPED_APPROVAL":
+            status_badge = TermColor.c("[⏸ PAUSED]", TermColor.YELLOW)
+        else:
+            status_badge = TermColor.c(f"[{status_raw}]", TermColor.YELLOW)
+
+        tokens_str = f"{tokens:,}" if tokens else "-"
+        dur_str = f"{dur:.1f}s"
+
+        print(f"{status_badge:<23} {run_id:<26} {stage_raw:<18} {tokens_str:<10} {dur_str:<8} {idea_snippet}")
+
+    print("-" * 90)
+    print(f"Total: {len(run_dirs)} run(s) found. Use 'python factory.py report <RUN_ID>' to view a report.\n")
+    return 0
+
+
+def handle_report_command(run_id: str, base_dir: str | None = None) -> int:
+    """Generate and display the RUN_REPORT.md for a given run."""
+    run_path = (Path(base_dir) if base_dir else Path("runs")) / run_id
+    if not run_path.exists():
+        print(TermColor.c(f"Error: Run directory not found: {run_path}", TermColor.RED), file=sys.stderr)
+        return 1
+
+    print(TermColor.c(f"Generating run report for '{run_id}'...", TermColor.CYAN))
+    store = ArtifactStore(run_id=run_id, base_dir=Path(base_dir) if base_dir else Path("runs"))
+    metrics = collect_run_metrics(run_id=run_id, store=store)
+    save_run_metrics(metrics, store=store)
+    report_md = generate_run_report(run_id=run_id, store=store)
+
+    report_path = run_path / "RUN_REPORT.md"
+    print(TermColor.c(f"\nReport successfully generated at: {report_path.resolve()}\n", TermColor.GREEN))
+    print(TermColor.c("=" * 80, TermColor.CYAN))
+    print(report_md)
+    print(TermColor.c("=" * 80, TermColor.CYAN))
+    return 0
+
+
+def handle_run_command(
+    idea: str,
+    run_id: str | None = None,
+    approve_stages: bool = False,
+    model: str = DEFAULT_MODEL,
+    max_tokens: int = 500000,
+    resume: str | None = None,
+    interactive: bool = False,
+    base_dir: str | None = None,
+) -> int:
+    """Execute the multi-agent pipeline for a product idea with colored stage output."""
+    runs_root = Path(base_dir) if base_dir else Path("runs")
+    if resume:
+        target_run_id = resume
+        is_resuming = True
+    else:
+        # Always generate a NEW unique timestamped run folder -- never reuse an existing one.
+        is_resuming = False
+        slug = "".join(c if c.isalnum() else "_" for c in idea.lower()[:24]).strip("_") or "project"
+        ts = int(time.time())
+        if run_id:
+            base = run_id.rstrip("_")
+            target_run_id = f"{base}_{ts}"
+        else:
+            target_run_id = f"run_{slug}_{ts}"
+        # Guarantee uniqueness even across back-to-back runs within the same second
+        if (runs_root / target_run_id).exists():
+            target_run_id = f"{target_run_id}_{uuid.uuid4().hex[:6]}"
+
+    # Print executive launch header
+    print()
+    print(TermColor.c("======================================================================", TermColor.CYAN))
+    print(TermColor.c(" DevFactory AI - Multi-Agent Software Factory Execution", TermColor.BOLD + TermColor.CYAN))
+    print(TermColor.c("======================================================================", TermColor.CYAN))
+    print(f" {TermColor.c('Run ID:', TermColor.BOLD)}      {target_run_id}")
+    if idea:
+        print(f" {TermColor.c('Product Idea:', TermColor.BOLD)} {idea}")
+    print(f" {TermColor.c('Model:', TermColor.BOLD)}        {model}")
+    print(f" {TermColor.c('Token Budget:', TermColor.BOLD)} {max_tokens:,}")
+    print(f" {TermColor.c('Approvals:', TermColor.BOLD)}   {'Enabled (--approve-stages)' if approve_stages else 'Disabled (Autonomous)'}")
+    print(f" {TermColor.c('Mode:', TermColor.BOLD)}        {TermColor.c('LIVE AGENT RUN (no mock mode)', TermColor.GREEN)}")
+    print(TermColor.c("----------------------------------------------------------------------", TermColor.CYAN))
+    print()
+
+    store = ArtifactStore(run_id=target_run_id, base_dir=runs_root)
+
+    # Live progress reporter callback
+    def live_stage_callback(stage_name: str, event_action: str, details: dict[str, Any]):
+        num, title, agent = STAGE_DISPLAY_META.get(stage_name, ("-", stage_name.title(), "Agent"))
+        prefix = f"[{num}] {TermColor.c(title, TermColor.BOLD)} ({agent})"
+
+        if event_action == "start":
+            print(f"  {TermColor.c('⏳', TermColor.YELLOW)} {prefix} ... {TermColor.c('RUNNING', TermColor.YELLOW)}")
+        elif event_action == "completed":
+            dur = details.get("duration", 0.0)
+            toks = details.get("tokens", 0)
+            invoked = details.get("agent_invoked", True)
+            gate = details.get("gate_name") or "Gate"
+            msg = details.get("gate_message", "")
+            msg_snip = f" — {msg[:60]}" if msg else ""
+            if not invoked:
+                status_str = TermColor.c("DETERMINISTIC", TermColor.CYAN)
+            else:
+                status_str = TermColor.c("PASSED", TermColor.GREEN)
+            print(f"  {TermColor.c('✓', TermColor.GREEN)} {prefix} ... {status_str} ({gate}, {toks:,} tokens, {dur:.2f}s){msg_snip}")
+        elif event_action == "skipped":
+            print(f"  {TermColor.c('↷', TermColor.BLUE)} {prefix} ... {TermColor.c('SKIPPED (0 defects)', TermColor.BLUE)}")
+        elif event_action == "reused":
+            print(f"  {TermColor.c('↻', TermColor.BLUE)} {prefix} ... {TermColor.c('REUSED (--resume)', TermColor.BLUE)}")
+        elif event_action == "failed":
+            err = details.get("error", "Gate evaluation failed")
+            print(f"  {TermColor.c('✗', TermColor.RED)} {prefix} ... {TermColor.c('FAILED', TermColor.RED)}: {err}")
+        elif event_action == "stopped_budget":
+            reason = details.get("reason", "Budget exceeded")
+            print(f"  {TermColor.c('⏸', TermColor.YELLOW)} {prefix} ... {TermColor.c('STOPPED (BUDGET)', TermColor.YELLOW)}: {reason}")
+
+    config = PipelineConfig(
+        idea=idea,
+        run_id=target_run_id,
+        resume=is_resuming,
+        approve_stages=approve_stages,
+        interactive=interactive,
+        global_max_tokens=max_tokens,
+        model_name=model,
+        stage_callback=live_stage_callback,
+    )
+
+    pipeline = FactoryPipeline(config=config, store=store)
+    state = pipeline.run()
+
+    print()
+    print(TermColor.c("======================================================================", TermColor.CYAN))
+    if state.status == "completed":
+        print(f"  {TermColor.c('🎉 FACTORY PIPELINE COMPLETED SUCCESSFULLY', TermColor.BOLD + TermColor.GREEN)}")
+    else:
+        print(f"  {TermColor.c(f'❌ PIPELINE TERMINATED WITH STATUS: {state.status.upper()}', TermColor.BOLD + TermColor.RED)}")
+        if state.stop_reason:
+            print(f"  Reason: {TermColor.c(state.stop_reason, TermColor.RED)}")
+
+    print(TermColor.c("======================================================================", TermColor.CYAN))
+
+    # Summary table
+    print(f" Total Duration:   {state.total_duration:.2f}s")
+    print(f" Total Tokens:     {state.total_tokens:,}")
+    print(f" Total Iterations: {state.total_iterations}")
+
+    report_file = store.run_dir / "RUN_REPORT.md"
+    if report_file.exists():
+        print(f"\n {TermColor.c('Detailed run report available at:', TermColor.BOLD)} {report_file.resolve()}")
+    print()
+
+    return 0 if state.status == "completed" else 1
+
+
+def main(args: list[str] | None = None) -> int:
+    if args is None:
+        args = sys.argv[1:]
+
+    parser = argparse.ArgumentParser(
+        prog="factory.py",
+        description="DevFactory AI - Agentic Software Factory CLI",
+    )
+    subparsers = parser.add_subparsers(dest="subcommand", help="Command to execute")
+
+    # 1. run command
+    run_parser = subparsers.add_parser("run", help="Run the SDLC pipeline for a product idea")
+    run_parser.add_argument("idea", nargs="?", default="", help="One-line product idea")
+    run_parser.add_argument("--approve-stages", action="store_true", help="Pause for stage gate approvals")
+    run_parser.add_argument("--model", default=DEFAULT_MODEL, help=f"LLM model to use (default: {DEFAULT_MODEL})")
+    run_parser.add_argument("--max-tokens", type=int, default=500000, help="Maximum token budget (default: 500000)")
+    run_parser.add_argument("--resume", default=None, metavar="RUN_ID", help="Resume an existing run from last completed stage")
+    run_parser.add_argument("--run-id", default=None, help="Custom run ID")
+    run_parser.add_argument("--interactive", action="store_true", help="Interactive terminal mode")
+    run_parser.add_argument("--base-dir", default="runs", help="Base runs directory (default: runs)")
+
+    # 2. list command
+    list_parser = subparsers.add_parser("list", help="List execution history and runs in runs/")
+    list_parser.add_argument("--base-dir", default="runs", help="Base runs directory (default: runs)")
+
+    # 3. report command
+    report_parser = subparsers.add_parser("report", help="Generate and display RUN_REPORT.md for a run")
+    report_parser.add_argument("run_id", help="The target run ID (e.g. run_library_api)")
+    report_parser.add_argument("--base-dir", default="runs", help="Base runs directory (default: runs)")
+
+    if not args:
+        parser.print_help()
+        return 0
+
+    # Backwards compatibility: if first arg is not a known subcommand and not a flag, treat as 'run'
+    if args[0] not in {"run", "list", "report", "-h", "--help"}:
+        idea_str = args[0]
+        return handle_run_command(idea=idea_str)
+
+    parsed = parser.parse_args(args)
+    if parsed.subcommand == "run":
+        if not parsed.idea and not parsed.resume:
+            print("Error: Product idea or --resume RUN_ID is required for 'run'.", file=sys.stderr)
+            return 1
+        return handle_run_command(
+            idea=parsed.idea,
+            run_id=parsed.run_id,
+            approve_stages=parsed.approve_stages,
+            model=parsed.model,
+            max_tokens=parsed.max_tokens,
+            resume=parsed.resume,
+            interactive=parsed.interactive,
+            base_dir=parsed.base_dir,
+        )
+    elif parsed.subcommand == "list":
+        return handle_list_command(base_dir=parsed.base_dir)
+    elif parsed.subcommand == "report":
+        return handle_report_command(run_id=parsed.run_id, base_dir=parsed.base_dir)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

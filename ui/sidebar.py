@@ -10,19 +10,22 @@ Renders the professional developer sidebar:
 - Configurable Agent Settings (Model, Iterations, Timeouts, Approvals)
 """
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any
+
 import streamlit as st
-from config import Config, DEFAULT_MODEL, SUPPORTED_MODELS
+
+from config import DEFAULT_MODEL, SUPPORTED_MODELS, Config
 
 
 def render_sidebar(
     config: Config,
-    history: List[Dict[str, Any]],
+    history: list[dict[str, Any]],
     workspace_dir: Path,
     on_new_task: Callable[[], None],
     on_select_history: Callable[[int], None]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Render the sidebar and return modified runtime settings.
     """

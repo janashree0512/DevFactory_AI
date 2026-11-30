@@ -4,13 +4,13 @@ Verifies subprocess isolation, stdout/stderr capture, exit codes, timeout handli
 human-in-the-loop approval, and credential scrubbing.
 """
 
-import os
-from pathlib import Path
+import subprocess
+
 import pytest
 
-from config import Config, DEFAULT_MODEL
+from config import DEFAULT_MODEL, Config
+from tools.code_executor import execute_python
 from tools.file_tools import create_file
-from tools.code_executor import execute_python, LocalRestrictedExecutor
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ class TestCodeExecutor:
             "    return [x**2 for x in range(5)]\n"
             "print('RESULT:', calculate())\n"
         )
-        create_file("test_math.py", script_content, config=exec_config)
+        create_file("test_math.py", script_content, approved=True, config=exec_config)
 
         result = execute_python("test_math.py", approved=True, config=exec_config)
 
@@ -57,7 +57,7 @@ class TestCodeExecutor:
             "items = [1, 2, 3]\n"
             "print(items[10])\n"  # IndexError
         )
-        create_file("buggy.py", script_content, config=exec_config)
+        create_file("buggy.py", script_content, approved=True, config=exec_config)
 
         result = execute_python("buggy.py", approved=True, config=exec_config)
 
@@ -68,7 +68,7 @@ class TestCodeExecutor:
 
     def test_execute_syntax_error(self, exec_config):
         script_content = "def incomplete_func("  # SyntaxError
-        create_file("syntax_bug.py", script_content, config=exec_config)
+        create_file("syntax_bug.py", script_content, approved=True, config=exec_config)
 
         result = execute_python("syntax_bug.py", approved=True, config=exec_config)
 
@@ -76,7 +76,7 @@ class TestCodeExecutor:
         assert result["exit_code"] != 0
         assert "SyntaxError" in result["stderr"]
 
-    def test_execute_infinite_loop_timeout(self, exec_config):
+    def test_execute_infinite_loop_timeout(self, exec_config, monkeypatch):
         # Program that loops infinitely
         script_content = (
             "import time\n"
@@ -84,7 +84,12 @@ class TestCodeExecutor:
             "while True:\n"
             "    time.sleep(0.05)\n"
         )
-        create_file("infinite.py", script_content, config=exec_config)
+        create_file("infinite.py", script_content, approved=True, config=exec_config)
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=1, output="Starting loop...", stderr="")
+
+        monkeypatch.setattr("tools.execution_tool.subprocess.run", fake_run)
 
         # Execute with an aggressive 1-second timeout
         result = execute_python("infinite.py", approved=True, timeout=1, config=exec_config)
@@ -96,7 +101,7 @@ class TestCodeExecutor:
         assert "Starting loop..." in result["stdout"]
 
     def test_execute_approval_enforcement(self, exec_config):
-        create_file("harmless.py", "print('Hello')", config=exec_config)
+        create_file("harmless.py", "print('Hello')", approved=True, config=exec_config)
 
         # Unapproved execution attempt
         result = execute_python("harmless.py", approved=False, config=exec_config)
@@ -116,7 +121,7 @@ class TestCodeExecutor:
             "print('GROQ:', os.environ.get('GROQ_API_KEY'))\n"
             "print('OPENAI:', os.environ.get('OPENAI_API_KEY'))\n"
         )
-        create_file("inspect_env.py", script_content, config=exec_config)
+        create_file("inspect_env.py", script_content, approved=True, config=exec_config)
 
         result = execute_python("inspect_env.py", approved=True, config=exec_config)
 

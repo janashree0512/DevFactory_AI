@@ -10,18 +10,18 @@ Features:
 - Reuses CodeMateAgent without duplicating logic.
 """
 
-import sys
-import os
 import json
+import os
+import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 # Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import Config, load_config, ConfigurationError
-from agent.agent import CodeMateAgent, AgentResult, ToolExecutionRecord
+from agent.agent import AgentResult, CodeMateAgent, ToolExecutionRecord
+from config import Config, ConfigurationError, load_config
 from tools.tool_registry import create_default_registry
 
 
@@ -59,34 +59,29 @@ class CLIApprovalAgent(CodeMateAgent):
     Subclass of CodeMateAgent that intercepts tools requiring approval
     and prompts the user interactively in the terminal.
     """
-    def _execute_tool_call(self, tool_call, iteration: int) -> ToolExecutionRecord:
-        tool_def = self.registry.get_tool(tool_call.tool_name)
-        args = dict(tool_call.arguments)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.approval_callback is None:
+            self.approval_callback = self._prompt_user_approval
 
-        # Check if the tool has an 'approved' parameter and user approval is required
+    def _prompt_user_approval(self, tool_name: str, args: Dict[str, Any]) -> bool:
+        tool_def = self.registry.get_tool(tool_name)
         if self.config.require_user_approval and tool_def and "approved" in tool_def.signature.parameters:
             if not self.auto_approve:
-                print(f"\n[APPROVAL REQUIRED - Iteration {iteration}]")
-                print(f"  Tool: {tool_call.tool_name}")
+                print("\n[APPROVAL REQUIRED]")
+                print(f"  Tool: {tool_name}")
                 print(f"  Arguments: {json.dumps(args, indent=2)}")
                 try:
                     ans = input("  Approve this action? [y/N]: ").strip().lower()
-                    args["approved"] = ans in ("y", "yes")
+                    return ans in ("y", "yes")
                 except (EOFError, KeyboardInterrupt):
-                    args["approved"] = False
                     print("\n  [Aborted by user]")
-            else:
-                args["approved"] = True
+                    return False
+            return True
+        return True
 
-        # Call parent with the potentially user-approved args
-        # We temporarily update tool_call.arguments with the approved flag
-        original_args = tool_call.arguments
-        tool_call.arguments = args
-        try:
-            record = super()._execute_tool_call(tool_call, iteration)
-        finally:
-            tool_call.arguments = original_args
-
+    def _execute_tool_call(self, tool_call, iteration: int) -> ToolExecutionRecord:
+        record = super()._execute_tool_call(tool_call, iteration)
         # Print step progress to terminal
         status_tag = "[OK]" if record.success else "[FAILED]"
         print(f"  -> {status_tag} {record.tool_name}")
@@ -159,7 +154,7 @@ def run_cli():
             result: AgentResult = agent.run(task=user_input)
 
             print("-" * 65)
-            print(f"\n[Execution Summary]")
+            print("\n[Execution Summary]")
             print(f"  Status: {'SUCCESS' if result.success else 'FAILED'}")
             print(f"  Model: {config.model_name}")
             print(f"  Iterations: {result.iterations} / {result.max_iterations}")

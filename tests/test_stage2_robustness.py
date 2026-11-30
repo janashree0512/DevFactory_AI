@@ -8,12 +8,13 @@ Unit tests for Stage 2 features:
 """
 
 from unittest.mock import MagicMock, patch
-import pytest
-from groq import RateLimitError, APIConnectionError
 
-from config import Config, DEFAULT_MODEL
-from agent.agent import CodeMateAgent, AgentResult, truncate_tool_output, compress_conversation_history
-from agent.llm_client import GroqClient, LLMResponse, ToolCallRequest, LLMRateLimitError, LLMConnectionError
+import pytest
+from groq import RateLimitError
+
+from agent.agent import CodeMateAgent, compress_conversation_history, truncate_tool_output
+from agent.llm_client import GroqClient, LLMResponse, ToolCallRequest
+from config import DEFAULT_MODEL, Config
 from tools.tool_registry import ToolRegistry
 
 

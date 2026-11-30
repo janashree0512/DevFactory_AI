@@ -15,7 +15,7 @@ Design Principles:
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+
 from dotenv import load_dotenv
 
 
@@ -28,10 +28,10 @@ class ConfigurationError(Exception):
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 
 
-def parse_bool(value: Optional[str], default: bool = True) -> bool:
+def parse_bool(value: str | None, default: bool = True) -> bool:
     """
     Safely parse common string representations of booleans.
-    
+
     Accepts: 'true', '1', 'yes', 't' -> True
              'false', '0', 'no', 'f' -> False
     """
@@ -47,7 +47,7 @@ def parse_bool(value: Optional[str], default: bool = True) -> bool:
     )
 
 
-def parse_positive_int(var_name: str, value: Optional[str], default: int) -> int:
+def parse_positive_int(var_name: str, value: str | None, default: int) -> int:
     """
     Safely parse an integer environment variable, ensuring it is strictly positive (> 0).
     """
@@ -76,7 +76,7 @@ SUPPORTED_MODELS: list[str] = [
 ]
 
 
-def mask_key(key: Optional[str]) -> str:
+def mask_key(key: str | None) -> str:
     """Safely mask an API key, showing only the first 4 and last 4 characters."""
     if not key or key == PLACEHOLDER_KEY:
         return "[NOT SET]"
@@ -85,7 +85,7 @@ def mask_key(key: Optional[str]) -> str:
     return f"{key[:4]}...{key[-4:]}"
 
 
-def validate_api_key_string(key: str, env_path: Optional[Path] = None) -> None:
+def validate_api_key_string(key: str, env_path: Path | None = None) -> None:
     """
     Validate the format and presence of the Groq API key with specific error messages.
     """
@@ -146,7 +146,7 @@ class Config:
         validate_api_key_string(self.groq_api_key)
 
 
-def load_config(env_file: Optional[Path | str] = None, strict_api_key: bool = False) -> Config:
+def load_config(env_file: Path | str | None = None, strict_api_key: bool = False) -> Config:
     """
     Load, parse, and validate configuration settings.
     Always uses an absolute path and override=True so changes to .env take effect immediately.

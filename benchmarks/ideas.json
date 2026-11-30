@@ -1,0 +1,26 @@
+[
+  {
+    "id": "idea_expense_tracker",
+    "name": "Expense Tracker CLI",
+    "complexity": "low",
+    "description": "A command-line expense tracker that records, categorizes, lists, and exports expenses to CSV with monthly total summaries."
+  },
+  {
+    "id": "idea_url_shortener",
+    "name": "URL Shortener Service",
+    "complexity": "medium",
+    "description": "A lightweight URL shortener service that shortens long URLs into unique short codes, redirects requests, tracks visit counts, and validates URLs using SQLite."
+  },
+  {
+    "id": "idea_library_api",
+    "name": "Library Management REST API",
+    "complexity": "high",
+    "description": "A library management REST API for books, patrons, and loans with checkout and return tracking using SQLite."
+  },
+  {
+    "id": "idea_kanban_api",
+    "name": "Kanban Task Management API",
+    "complexity": "very_high",
+    "description": "A Kanban board task management REST API supporting tasks, columns, priority levels, and enforced valid status transitions (Todo -> In Progress -> Review -> Done)."
+  }
+]

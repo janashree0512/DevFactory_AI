@@ -1,0 +1,28 @@
+# DevFactory AI & CodeMate AI — Ruff Linter Configuration
+line-length = 100
+target-version = "py310"
+
+exclude = [
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "runs",
+    "workspace",
+    "htmlcov",
+    "benchmarks/temp_codemate_workspaces",
+]
+
+[lint]
+select = ["E", "F", "W"]
+ignore = [
+    "E501",   # line-too-long — handled by formatter, not enforced as error
+    "E402",   # module-import-not-at-top — needed in benchmark scripts that add to sys.path
+    "E721",   # type-comparison — some tests use type() == intentionally
+    "F821",   # undefined-name — some forward references in TYPE_CHECKING blocks
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["F401", "F811"]     # unused imports and redefinitions in test fixtures
+"scripts/*" = ["E402", "F401"]   # scripts have top-level sys.path manipulation
+"benchmarks/*" = ["E402", "F401"]

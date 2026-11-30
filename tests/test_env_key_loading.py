@@ -3,17 +3,15 @@ Unit tests for .env key loading, sanitization, and specific error validation.
 Uses temporary .env files and monkeypatching without real API credentials.
 """
 
-from pathlib import Path
 import pytest
 
 from config import (
-    Config,
-    load_config,
-    ConfigurationError,
-    validate_api_key_string,
-    mask_key,
-    PLACEHOLDER_KEY,
     DEFAULT_MODEL,
+    PLACEHOLDER_KEY,
+    ConfigurationError,
+    load_config,
+    mask_key,
+    validate_api_key_string,
 )
 
 

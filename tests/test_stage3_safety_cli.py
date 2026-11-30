@@ -5,14 +5,14 @@ Unit tests for Stage 3:
 3. Hygiene checks (workspace isolation, gitignore coverage)
 """
 
-import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
 import pytest
 
-from config import Config, DEFAULT_MODEL
 from agent.agent import CodeMateAgent
 from cli import CLIApprovalAgent
+from config import DEFAULT_MODEL, Config
 from tools.tool_registry import create_default_registry
 
 

@@ -7,26 +7,24 @@ Features real-time ReAct loop monitoring, workspace file inspection,
 terminal output capture, error diagnostics, and Human-in-the-Loop execution gates.
 """
 
-import sys
-import streamlit as st
-from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
+import streamlit as st
+
+from agent.agent import AgentResult, CodeMateAgent
+from agent.llm_client import LLMAuthenticationError
 from config import Config, load_config
-from agent.agent import CodeMateAgent, AgentResult, run_agent
-from agent.llm_client import GroqClient, LLMResponse, ToolCallRequest, LLMAuthenticationError, LLMClientError
 from tools.tool_registry import create_default_registry
 from ui import (
     apply_custom_styles,
+    render_code_viewer,
+    render_diagnostics,
+    render_metrics,
     render_sidebar,
     render_status_badge,
-    render_welcome_screen,
-    render_metrics,
     render_terminal_output,
-    render_diagnostics,
     render_tool_timeline,
-    render_code_viewer,
-    render_approval_card,
+    render_welcome_screen,
 )
 
 
@@ -49,7 +47,7 @@ def init_session_state(config: Config):
 def run_agent_workflow(
     task: str,
     config: Config,
-    runtime_settings: Dict[str, Any]
+    runtime_settings: dict[str, Any]
 ):
     """
     Execute the agent ReAct loop with real GroqClient, progress indication, and error boundaries.
@@ -201,7 +199,7 @@ def main():
     st.divider()
 
     # Content Area
-    current_result: Optional[AgentResult] = st.session_state.current_result
+    current_result: AgentResult | None = st.session_state.current_result
 
     if current_result is None:
         # Show Welcome & Architecture Screen when idle

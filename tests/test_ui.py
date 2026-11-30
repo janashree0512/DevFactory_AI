@@ -5,12 +5,13 @@ and metric formatting without requiring a live browser.
 """
 
 from unittest.mock import MagicMock, patch
+
 import pytest
 
-from config import Config, DEFAULT_MODEL
-from ui.styles import CUSTOM_CSS
-from ui.views import render_status_badge, render_metrics
 import app
+from config import DEFAULT_MODEL, Config
+from ui.styles import CUSTOM_CSS
+from ui.views import render_metrics, render_status_badge
 
 
 @pytest.fixture

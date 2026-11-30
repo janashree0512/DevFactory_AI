@@ -16,7 +16,7 @@ Categories:
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 @dataclass
@@ -25,12 +25,12 @@ class DiagnosticReport:
     category: str  # "syntax_error" | "runtime_error" | "timeout" | "assertion_error" | "general_error"
     exception_name: str
     exception_message: str
-    failed_file: Optional[str]
-    failed_line: Optional[int]
+    failed_file: str | None
+    failed_line: int | None
     traceback_summary: str
     actionable_suggestion: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert diagnostic report to a dictionary for LLM context injection."""
         return {
             "category": self.category,
@@ -45,7 +45,7 @@ class DiagnosticReport:
 def parse_execution_error(
     stdout: str,
     stderr: str,
-    exit_code: Optional[int],
+    exit_code: int | None,
     timed_out: bool = False
 ) -> DiagnosticReport:
     """
@@ -96,8 +96,8 @@ def parse_execution_error(
         )
 
     # 3. Check for standard Python Runtime Exceptions (Traceback ... Exception: message)
-    # Match the last line of standard traceback
-    exception_match = re.search(r'([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)):?\s*(.*)$', clean_stderr)
+    # Match standard traceback or pytest 'E   Exception: message'
+    exception_match = re.search(r'(?:^|\n)\s*(?:E\s+)?([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)):?\s*(.*)$', clean_stderr)
     line_match = re.findall(r'File\s+["\']([^"\']+)["\'],\s+line\s+(\d+)', clean_stderr)
 
     failed_file = line_match[-1][0] if line_match else None
@@ -139,7 +139,7 @@ def parse_execution_error(
     )
 
 
-def generate_runtime_suggestion(exc_name: str, exc_msg: str, line: Optional[int], filename: Optional[str]) -> str:
+def generate_runtime_suggestion(exc_name: str, exc_msg: str, line: int | None, filename: str | None) -> str:
     """Provide targeted advice based on the Python exception type."""
     loc = f"at line {line}" if line else ""
     if exc_name == "ZeroDivisionError":

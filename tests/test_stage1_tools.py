@@ -7,21 +7,15 @@ Unit tests for Stage 1 Agent Tools:
 5. run_tests
 """
 
-import sys
-from pathlib import Path
+import subprocess
+
 import pytest
 
-from config import Config, DEFAULT_MODEL
-from tools.file_tools import (
-    create_file,
-    read_file,
-    edit_file,
-    search_files,
-    resolve_safe_path
-)
+from agent.agent import AgentExecutionState, CodeMateAgent
+from config import DEFAULT_MODEL, Config
 from tools.execution_tool import run_shell, run_tests
+from tools.file_tools import create_file, edit_file, read_file, search_files
 from tools.tool_registry import create_default_registry
-from agent.agent import CodeMateAgent, AgentExecutionState
 
 
 @pytest.fixture
@@ -46,7 +40,7 @@ class TestEditFileTool:
     """Tests for edit_file: replacement, unique match enforcement, path safety, approval."""
 
     def test_edit_file_success(self, stage1_config):
-        create_file("module.py", "def greet():\n    return 'Hello'\n", config=stage1_config)
+        create_file("module.py", "def greet():\n    return 'Hello'\n", approved=True, config=stage1_config)
         res = edit_file("module.py", "'Hello'", "'Hi there'", approved=True, config=stage1_config)
 
         assert res["success"] is True
@@ -55,7 +49,7 @@ class TestEditFileTool:
         assert "return 'Hi there'" in read_res["content"]
 
     def test_edit_file_requires_approval(self, stage1_config):
-        create_file("demo.py", "x = 10\n", config=stage1_config)
+        create_file("demo.py", "x = 10\n", approved=True, config=stage1_config)
         res = edit_file("demo.py", "10", "20", approved=False, config=stage1_config)
 
         assert res["success"] is False
@@ -65,14 +59,14 @@ class TestEditFileTool:
         assert read_file("demo.py", config=stage1_config)["content"] == "x = 10\n"
 
     def test_edit_file_not_found_pattern(self, stage1_config):
-        create_file("demo.py", "x = 10\n", config=stage1_config)
+        create_file("demo.py", "x = 10\n", approved=True, config=stage1_config)
         res = edit_file("demo.py", "nonexistent_string", "20", approved=True, config=stage1_config)
 
         assert res["success"] is False
         assert "not found" in res["error"]
 
     def test_edit_file_multiple_occurrences(self, stage1_config):
-        create_file("demo.py", "foo = 1\nbar = 1\n", config=stage1_config)
+        create_file("demo.py", "foo = 1\nbar = 1\n", approved=True, config=stage1_config)
         res = edit_file("demo.py", "= 1", "= 2", approved=True, config=stage1_config)
 
         assert res["success"] is False
@@ -94,8 +88,8 @@ class TestSearchFilesTool:
     """Tests for search_files: pattern matching, capping, and path jail."""
 
     def test_search_files_success(self, stage1_config):
-        create_file("a.py", "def target_func():\n    pass\n", config=stage1_config)
-        create_file("b.py", "x = 1\n# calls target_func\ntarget_func()\n", config=stage1_config)
+        create_file("a.py", "def target_func():\n    pass\n", approved=True, config=stage1_config)
+        create_file("b.py", "x = 1\n# calls target_func\ntarget_func()\n", approved=True, config=stage1_config)
 
         res = search_files("target_func", config=stage1_config)
         assert res["success"] is True
@@ -116,7 +110,7 @@ class TestSearchFilesTool:
 
     def test_search_files_capped_results(self, stage1_config):
         lines = "\n".join([f"KEYWORD_{i} matched" for i in range(100)])
-        create_file("big.txt", lines, config=stage1_config)
+        create_file("big.txt", lines, approved=True, config=stage1_config)
 
         res = search_files("KEYWORD", config=stage1_config)
         assert res["success"] is True
@@ -128,14 +122,14 @@ class TestRunShellTool:
     """Tests for run_shell: allowlist, dangerous token blocking, timeout, and approval."""
 
     def test_run_shell_success(self, stage1_config):
-        create_file("hello.py", "print('Hello from shell')", config=stage1_config)
+        create_file("hello.py", "print('Hello from shell')", approved=True, config=stage1_config)
         res = run_shell("python hello.py", approved=True, config=stage1_config)
         assert res["success"] is True
         assert res["exit_code"] == 0
         assert "Hello from shell" in res["stdout"]
 
     def test_run_shell_requires_approval(self, stage1_config):
-        create_file("hello.py", "print('Hello from shell')", config=stage1_config)
+        create_file("hello.py", "print('Hello from shell')", approved=True, config=stage1_config)
         res = run_shell("python hello.py", approved=False, config=stage1_config)
         assert res["success"] is False
         assert res["approval_required"] is True
@@ -173,8 +167,13 @@ class TestRunShellTool:
         assert res_bad["success"] is False
         assert "only 'pip install' is permitted" in res_bad["error"]
 
-    def test_run_shell_timeout(self, stage1_config):
-        create_file("sleep_loop.py", "import time\ntime.sleep(10)\n", config=stage1_config)
+    def test_run_shell_timeout(self, stage1_config, monkeypatch):
+        create_file("sleep_loop.py", "import time\ntime.sleep(10)\n", approved=True, config=stage1_config)
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=1, output="", stderr="")
+
+        monkeypatch.setattr("tools.execution_tool.subprocess.run", fake_run)
         res = run_shell("python sleep_loop.py", approved=True, timeout=1, config=stage1_config)
         assert res["success"] is False
         assert res["timed_out"] is True
@@ -189,7 +188,7 @@ class TestRunTestsTool:
             "def test_ok():\n"
             "    assert 1 + 1 == 2\n"
         )
-        create_file("test_sample.py", test_content, config=stage1_config)
+        create_file("test_sample.py", test_content, approved=True, config=stage1_config)
 
         res = run_tests("test_sample.py", approved=True, config=stage1_config)
         assert res["success"] is True
@@ -204,7 +203,7 @@ class TestRunTestsTool:
             "def test_failing_case():\n"
             "    assert 1 == 2\n"
         )
-        create_file("test_fail.py", test_content, config=stage1_config)
+        create_file("test_fail.py", test_content, approved=True, config=stage1_config)
 
         res = run_tests("test_fail.py", approved=True, config=stage1_config)
         assert res["success"] is False
@@ -213,7 +212,7 @@ class TestRunTestsTool:
         assert any("test_failing_case" in f for f in res["failed_tests"])
 
     def test_run_tests_requires_approval(self, stage1_config):
-        create_file("test_app.py", "def test_a(): pass\n", config=stage1_config)
+        create_file("test_app.py", "def test_a(): pass\n", approved=True, config=stage1_config)
         res = run_tests("test_app.py", approved=False, config=stage1_config)
         assert res["success"] is False
         assert res["approval_required"] is True

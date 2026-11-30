@@ -2,7 +2,7 @@
 CodeMate AI - Groq LLM Gateway Client (agent/llm_client.py)
 ===========================================================
 
-Production-grade client for Groq API using tool-calling models (defaults to DEFAULT_MODEL).
+Robust client for Groq API using tool-calling models (defaults to DEFAULT_MODEL).
 Supports multi-turn conversation history, robust error and rate limit handling,
 structured tool-call schema formatting, and secure credential handling.
 
@@ -13,15 +13,12 @@ Key Features:
 - Flexible: Configurable model (defaults to DEFAULT_MODEL).
 """
 
-import inspect
 import json
 import logging
 import time
-import typing
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-import groq
 from groq import (
     APIConnectionError,
     APIStatusError,
@@ -29,10 +26,11 @@ from groq import (
     BadRequestError,
     Groq,
     GroqError,
+    InternalServerError,
     RateLimitError,
 )
 
-from config import Config, ConfigurationError, load_config, DEFAULT_MODEL
+from config import Config, ConfigurationError, load_config
 from tools.tool_registry import ToolRegistry
 
 # Configure module-level logger
@@ -73,14 +71,14 @@ class ToolCallRequest:
     """Represents a structured tool invocation requested by the model."""
     id: str
     tool_name: str
-    arguments: Dict[str, Any]
+    arguments: dict[str, Any]
 
 
 @dataclass
 class LLMResponse:
     """Normalized response container from Groq LLM completions."""
-    content: Optional[str]
-    tool_calls: List[ToolCallRequest] = field(default_factory=list)
+    content: str | None
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
     finish_reason: str = "stop"
     model: str = ""
     prompt_tokens: int = 0
@@ -98,10 +96,10 @@ class GroqClient:
     Reusable Groq API Client for CodeMate AI.
     """
 
-    def __init__(self, config: Optional[Config] = None):
+    def __init__(self, config: Config | None = None):
         self.config = config or load_config(strict_api_key=False)
         self.model_name = self.config.model_name
-        self._client: Optional[Groq] = None
+        self._client: Groq | None = None
 
     def get_client(self) -> Groq:
         """
@@ -122,73 +120,19 @@ class GroqClient:
 
         return self._client
 
-    def format_tool_schema(self, tool_registry: ToolRegistry) -> List[Dict[str, Any]]:
+    def format_tool_schema(self, tool_registry: ToolRegistry) -> list[dict[str, Any]]:
         """
         Convert registered tools into standard JSON schemas for Groq tool-calling.
+        Delegates directly to ToolRegistry.get_groq_schemas to avoid duplicate logic.
         """
-        schemas: List[Dict[str, Any]] = []
-        for tool_info in tool_registry.list_tools():
-            tool_def = tool_registry.get_tool(tool_info["name"])
-            if not tool_def:
-                continue
-
-            properties: Dict[str, Any] = {}
-            required: List[str] = []
-
-            for param_name, param in tool_def.signature.parameters.items():
-                if param_name in {"config"}:
-                    continue
-
-                ann = param.annotation
-                origin = typing.get_origin(ann)
-
-                if ann == int:
-                    prop = {"type": "integer", "description": f"Parameter: {param_name}"}
-                elif ann == bool:
-                    prop = {"type": "boolean", "description": f"Parameter: {param_name}"}
-                elif ann == float:
-                    prop = {"type": "number", "description": f"Parameter: {param_name}"}
-                elif ann == list or origin in (list, typing.List, typing.Sequence):
-                    args = typing.get_args(ann)
-                    item_type = "string"
-                    if args and args[0] == int:
-                        item_type = "integer"
-                    elif args and args[0] == bool:
-                        item_type = "boolean"
-                    elif args and args[0] == float:
-                        item_type = "number"
-                    prop = {
-                        "type": "array",
-                        "items": {"type": item_type},
-                        "description": f"Parameter: {param_name}"
-                    }
-                else:
-                    prop = {"type": "string", "description": f"Parameter: {param_name}"}
-
-                properties[param_name] = prop
-                if param.default is inspect.Parameter.empty:
-                    required.append(param_name)
-
-            schemas.append({
-                "type": "function",
-                "function": {
-                    "name": tool_def.name,
-                    "description": tool_def.description,
-                    "parameters": {
-                        "type": "object",
-                        "properties": properties,
-                        "required": required
-                    }
-                }
-            })
-        return schemas
+        return tool_registry.get_groq_schemas()
 
     def chat(
         self,
-        messages: List[Dict[str, Any]],
-        tools: Optional[List[Dict[str, Any]]] = None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
-        max_tokens: Optional[int] = None
+        max_tokens: int | None = None
     ) -> LLMResponse:
         """
         Send a conversation thread (with optional tools) to Groq.
@@ -198,7 +142,7 @@ class GroqClient:
         """
         client = self.get_client()
 
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "model": self.model_name,
             "messages": messages,
             "temperature": temperature,
@@ -216,9 +160,8 @@ class GroqClient:
             len(tools) if tools else 0
         )
 
-        # ---- Retry loop (rate-limit / network errors) ----
+        # ---- Retry loop (rate-limit / 5xx server / network errors) ----
         max_retries = 3
-        last_exc: Optional[Exception] = None
         for attempt in range(1, max_retries + 1):
             try:
                 raw_response = client.chat.completions.create(**payload)
@@ -228,24 +171,28 @@ class GroqClient:
                 raise LLMAuthenticationError(
                     "Invalid Groq API Key. Please verify GROQ_API_KEY in your .env file."
                 ) from exc
-            except RateLimitError as exc:
+            except (RateLimitError, InternalServerError) as exc:
+                err_label = "Rate Limit" if isinstance(exc, RateLimitError) else "Internal Server Error (5xx)"
                 logger.warning(
-                    "Groq Rate Limit (attempt %d/%d): %s. Backing off…",
-                    attempt, max_retries, exc
+                    "Groq %s (attempt %d/%d): %s. Backing off…",
+                    err_label, attempt, max_retries, exc
                 )
-                last_exc = exc
                 if attempt < max_retries:
                     time.sleep(2 ** attempt)   # 2 s, 4 s, then give up
                 else:
-                    raise LLMRateLimitError(
-                        "Groq API rate limit reached after 3 retries. Please wait before retrying."
-                    ) from exc
+                    if isinstance(exc, RateLimitError):
+                        raise LLMRateLimitError(
+                            "Groq API rate limit reached after 3 retries. Please wait before retrying."
+                        ) from exc
+                    else:
+                        raise LLMClientError(
+                            f"Groq API server error after 3 retries: {exc}"
+                        ) from exc
             except APIConnectionError as exc:
                 logger.warning(
                     "Groq API Connection Failed (attempt %d/%d): %s. Backing off…",
                     attempt, max_retries, exc
                 )
-                last_exc = exc
                 if attempt < max_retries:
                     time.sleep(2 ** attempt)
                 else:
@@ -253,6 +200,33 @@ class GroqClient:
                         "Failed to connect to Groq API after 3 retries. Check your internet connection."
                     ) from exc
             except (BadRequestError, APIStatusError, GroqError) as exc:
+                err_str = str(exc)
+                # Handle rate_limit_exceeded (including HTTP 413 TPM quota spikes)
+                if "rate_limit_exceeded" in err_str or getattr(exc, "status_code", None) == 429:
+                    logger.warning("Groq Rate Limit TPM/RPM (attempt %d/%d): %s. Backing off…", attempt, max_retries, exc)
+                    if attempt < max_retries:
+                        import re
+                        m = re.search(r"try again in ([\d\.]+)s", err_str, re.IGNORECASE)
+                        wait_sec = float(m.group(1)) + 1.0 if m else max(20.0, 15.0 * attempt)
+                        time.sleep(wait_sec)
+                        continue
+                    else:
+                        raise LLMRateLimitError(f"Groq API rate limit exceeded after {max_retries} retries: {exc}") from exc
+
+                # Retry other 5xx server errors with same backoff
+                if getattr(exc, "status_code", None) and exc.status_code >= 500:
+                    logger.warning(
+                        "Groq API Server Error %d (attempt %d/%d): %s. Backing off…",
+                        exc.status_code, attempt, max_retries, exc
+                    )
+                    if attempt < max_retries:
+                        time.sleep(2 ** attempt)
+                        continue
+                    else:
+                        raise LLMClientError(
+                            f"Groq API server error {exc.status_code} after 3 retries: {exc}"
+                        ) from exc
+
                 err_str = str(exc)
                 if getattr(exc, "status_code", None) == 404 or "model_not_found" in err_str:
                     available = []
@@ -276,7 +250,7 @@ class GroqClient:
         finish_reason = choice.finish_reason or "stop"
 
         # Parse tool calls if present
-        parsed_tool_calls: List[ToolCallRequest] = []
+        parsed_tool_calls: list[ToolCallRequest] = []
         if assistant_message.tool_calls:
             for tc in assistant_message.tool_calls:
                 call_id = tc.id
@@ -312,13 +286,12 @@ class GroqClient:
             len(parsed_tool_calls)
         )
 
-        # Ensure the response always contains a non‑empty placeholder string
-        response_content = assistant_message.content if assistant_message.content else "(no response)"
-        # Ensure the response always includes either content or a tool call.
-        # If both are empty, provide a placeholder so downstream validation passes.
-        final_content = response_content
-        if not final_content and not parsed_tool_calls:
-            final_content = "(no response)"
+        # Keep content as None or "" when model returns tool calls; do not replace with "(no response)"
+        if parsed_tool_calls:
+            final_content = assistant_message.content
+        else:
+            final_content = assistant_message.content if assistant_message.content else "(no response)"
+
         return LLMResponse(
             content=final_content,
             tool_calls=parsed_tool_calls,
@@ -329,7 +302,7 @@ class GroqClient:
             total_tokens=total_tokens
         )
 
-    def ask(self, prompt: str, system_prompt: Optional[str] = None, temperature: float = 0.2) -> str:
+    def ask(self, prompt: str, system_prompt: str | None = None, temperature: float = 0.2) -> str:
         """
         Convenience method to query the LLM with a single prompt and return text.
 
@@ -341,7 +314,7 @@ class GroqClient:
         Returns:
             str: Model response text.
         """
-        messages: List[Dict[str, Any]] = []
+        messages: list[dict[str, Any]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})

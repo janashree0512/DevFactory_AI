@@ -17,16 +17,16 @@ Self-Correction Workflow:
 7. Re-execute and observe until verified success or max retries
 """
 
-import hashlib
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from config import Config, load_config
-from agent.prompts import SYSTEM_PROMPT
+from agent.diagnostics import DiagnosticReport, parse_execution_error
 from agent.llm_client import GroqClient, LLMResponse, ToolCallRequest
-from agent.diagnostics import parse_execution_error, DiagnosticReport
+from agent.prompts import SYSTEM_PROMPT
+from config import Config, load_config
 from tools.tool_registry import ToolRegistry, create_default_registry
 
 # Configure module-level logger
@@ -42,7 +42,7 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 
-def truncate_tool_output(result: Dict[str, Any], max_chars: int) -> Dict[str, Any]:
+def truncate_tool_output(result: dict[str, Any], max_chars: int) -> dict[str, Any]:
     """
     Truncate large text fields (stdout, stderr, content) in tool results
     before sending them back to the LLM context.
@@ -59,7 +59,7 @@ def truncate_tool_output(result: Dict[str, Any], max_chars: int) -> Dict[str, An
     return sanitized
 
 
-def compress_conversation_history(messages: List[Dict[str, Any]], max_messages: int) -> List[Dict[str, Any]]:
+def compress_conversation_history(messages: list[dict[str, Any]], max_messages: int) -> list[dict[str, Any]]:
     """
     Keep total conversation history under max_messages while preserving:
     1. System prompt (messages[0])
@@ -79,7 +79,7 @@ def compress_conversation_history(messages: List[Dict[str, Any]], max_messages: 
     # Make sure we don't break tool_call - tool result pairs.
     # Group messages into coherent units:
     # An assistant message with tool_calls followed by its tool responses is a single unit.
-    units: List[List[Dict[str, Any]]] = []
+    units: list[list[dict[str, Any]]] = []
     i = 0
     while i < len(rest):
         msg = rest[i]
@@ -96,7 +96,7 @@ def compress_conversation_history(messages: List[Dict[str, Any]], max_messages: 
 
     # While total count exceeds max_messages, compress the oldest unit if it's a tool-call unit
     # A compressed unit becomes a single user/system note or compressed assistant note
-    compressed_units: List[List[Dict[str, Any]]] = []
+    compressed_units: list[list[dict[str, Any]]] = []
     total_msgs = 2 + sum(len(u) for u in units)
 
     for idx, unit in enumerate(units):
@@ -117,7 +117,7 @@ def compress_conversation_history(messages: List[Dict[str, Any]], max_messages: 
 
     # If still exceeding max_messages due to many single compressed summaries, drop oldest summaries
     flattened = [system_msg, user_task_msg]
-    body: List[Dict[str, Any]] = []
+    body: list[dict[str, Any]] = []
     for u in compressed_units:
         body.extend(u)
 
@@ -135,8 +135,8 @@ class ToolExecutionRecord:
     iteration: int
     tool_name: str
     tool_id: str
-    arguments: Dict[str, Any]
-    result: Dict[str, Any]
+    arguments: dict[str, Any]
+    result: dict[str, Any]
     success: bool
 
 
@@ -149,19 +149,19 @@ class AgentExecutionState:
         self.completed = False
         self.success = False
         self.error_count = 0
-        self.plan: List[str] = []
-        self.action_logs: List[Dict[str, Any]] = []
+        self.plan: list[str] = []
+        self.action_logs: list[dict[str, Any]] = []
 
-    def set_plan(self, steps: List[str]) -> None:
+    def set_plan(self, steps: list[str]) -> None:
         """Store or update the numbered task plan."""
         self.plan = [str(step).strip() for step in steps if str(step).strip()]
         self.log_action("update_plan", {"plan": list(self.plan), "step_count": len(self.plan)})
 
-    def get_plan(self) -> List[str]:
+    def get_plan(self) -> list[str]:
         """Return the current task plan."""
         return list(self.plan)
 
-    def log_action(self, action_type: str, details: Dict[str, Any]) -> None:
+    def log_action(self, action_type: str, details: dict[str, Any]) -> None:
         """Record an action summary for the user interface."""
         self.action_logs.append({
             "iteration": self.current_iteration,
@@ -183,10 +183,10 @@ class AgentResult:
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_tokens: int = 0
-    plan: List[str] = field(default_factory=list)
-    execution_history: List[Dict[str, Any]] = field(default_factory=list)
-    action_history: List[ToolExecutionRecord] = field(default_factory=list)
-    messages: List[Dict[str, Any]] = field(default_factory=list)
+    plan: list[str] = field(default_factory=list)
+    execution_history: list[dict[str, Any]] = field(default_factory=list)
+    action_history: list[ToolExecutionRecord] = field(default_factory=list)
+    messages: list[dict[str, Any]] = field(default_factory=list)
 
 
 class CodeMateAgent:
@@ -197,10 +197,11 @@ class CodeMateAgent:
 
     def __init__(
         self,
-        config: Optional[Config] = None,
-        registry: Optional[ToolRegistry] = None,
-        llm_client: Optional[GroqClient] = None,
-        auto_approve: bool = True
+        config: Config | None = None,
+        registry: ToolRegistry | None = None,
+        llm_client: GroqClient | None = None,
+        auto_approve: bool = True,
+        approval_callback: Callable[[str, dict[str, Any]], bool] | None = None
     ):
         """
         Initialize the CodeMate AI agent.
@@ -211,13 +212,15 @@ class CodeMateAgent:
             llm_client: Groq API client instance.
             auto_approve: If True, automatically approves safe workspace file operations
                           and execution during autonomous runs.
+            approval_callback: Optional callback (tool_name, args) -> bool to query approval decisions.
         """
         self.config = config or load_config(strict_api_key=False)
         self.registry = registry or create_default_registry(config=self.config)
         self.llm_client = llm_client or GroqClient(config=self.config)
         self.auto_approve = auto_approve
-        self.messages: List[Dict[str, Any]] = []
-        self.state: Optional[AgentExecutionState] = None
+        self.approval_callback = approval_callback
+        self.messages: list[dict[str, Any]] = []
+        self.state: AgentExecutionState | None = None
 
     def initialize_session(self, user_task: str) -> None:
         """
@@ -232,11 +235,11 @@ class CodeMateAgent:
             {"role": "user", "content": user_task}
         ]
 
-    def get_conversation_history(self) -> List[Dict[str, Any]]:
+    def get_conversation_history(self) -> list[dict[str, Any]]:
         """Return the current conversation message thread."""
         return list(self.messages)
 
-    def update_plan(self, steps: List[str]) -> Dict[str, Any]:
+    def update_plan(self, steps: list[str]) -> dict[str, Any]:
         """
         Store or update a numbered task plan in the agent execution state.
         """
@@ -252,7 +255,7 @@ class CodeMateAgent:
             "plan": self.state.get_plan()
         }
 
-    def show_plan(self) -> Dict[str, Any]:
+    def show_plan(self) -> dict[str, Any]:
         """
         Return the current numbered task plan.
         """
@@ -266,7 +269,7 @@ class CodeMateAgent:
             "total_steps": len(plan)
         }
 
-    def execute_step(self) -> Dict[str, Any]:
+    def execute_step(self) -> dict[str, Any]:
         """
         Execute or step forward one iteration in the ReAct lifecycle.
         """
@@ -298,10 +301,13 @@ class CodeMateAgent:
         """
         args = dict(tool_call.arguments)
 
-        # Inject approval flag if tool accepts it and auto_approve is active
+        # Never trust an 'approved' flag supplied by the model in tool_call.arguments.
+        # Always set args['approved'] from the agent's own decision (auto_approve or approval_callback).
         tool_def = self.registry.get_tool(tool_call.tool_name)
         if tool_def and "approved" in tool_def.signature.parameters:
-            if "approved" not in args:
+            if self.approval_callback is not None:
+                args["approved"] = bool(self.approval_callback(tool_call.tool_name, dict(tool_call.arguments)))
+            else:
                 args["approved"] = self.auto_approve
 
         logger.info(
@@ -351,7 +357,7 @@ class CodeMateAgent:
             success=is_success
         )
 
-    def run(self, task: str, max_iterations: Optional[int] = None) -> AgentResult:
+    def run(self, task: str, max_iterations: int | None = None) -> AgentResult:
         """
         Run the autonomous agent loop with error diagnosis and self-correction.
 
@@ -385,8 +391,8 @@ class CodeMateAgent:
             func=self.show_plan
         )
 
-        action_history: List[ToolExecutionRecord] = []
-        execution_history: List[Dict[str, Any]] = []
+        action_history: list[ToolExecutionRecord] = []
+        execution_history: list[dict[str, Any]] = []
         correction_attempts = 0
         total_prompt_tokens = 0
         total_completion_tokens = 0
@@ -400,7 +406,7 @@ class CodeMateAgent:
         tool_schemas = self.llm_client.format_tool_schema(self.registry)
 
         # 2. Main Agent Execution Loop
-        failure_tracker: Dict[str, int] = {}
+        failure_tracker: dict[str, int] = {}
         repeated_failure_intervened: bool = False
 
         while current_iteration < limit:
@@ -433,7 +439,7 @@ class CodeMateAgent:
                 )
 
                 # Append assistant message with tool calls to history
-                assistant_tool_msg: Dict[str, Any] = {
+                assistant_tool_msg: dict[str, Any] = {
                     "role": "assistant",
                     "content": llm_response.content or "",
                     "tool_calls": [
@@ -458,7 +464,7 @@ class CodeMateAgent:
                     if isinstance(tool_call.arguments, dict) and tool_call.arguments.get("__error__") == "malformed_json":
                         raw_invalid = tool_call.arguments.get("raw", "")
                         logger.warning("[Iter %d] Malformed JSON received for tool '%s': %s", current_iteration, tool_call.tool_name, raw_invalid)
-                        tool_response_msg: Dict[str, Any] = {
+                        tool_response_msg: dict[str, Any] = {
                             "role": "tool",
                             "tool_call_id": tool_call.id,
                             "name": tool_call.tool_name,
@@ -525,7 +531,7 @@ class CodeMateAgent:
                     sanitized_result = truncate_tool_output(record.result, self.config.max_tool_output_chars)
 
                     # Provide tool output back to LLM context
-                    tool_response_msg: Dict[str, Any] = {
+                    tool_response_msg: dict[str, Any] = {
                         "role": "tool",
                         "tool_call_id": tool_call.id,
                         "name": tool_call.tool_name,
@@ -608,10 +614,10 @@ class CodeMateAgent:
 
 def run_agent(
     task: str,
-    config: Optional[Config] = None,
-    registry: Optional[ToolRegistry] = None,
-    llm_client: Optional[GroqClient] = None,
-    max_iterations: Optional[int] = None,
+    config: Config | None = None,
+    registry: ToolRegistry | None = None,
+    llm_client: GroqClient | None = None,
+    max_iterations: int | None = None,
     auto_approve: bool = True
 ) -> AgentResult:
     """

@@ -4,8 +4,7 @@ Validates syntax error detection, runtime exception parsing, timeout classificat
 and line-number extraction from real Python tracebacks.
 """
 
-import pytest
-from agent.diagnostics import parse_execution_error, DiagnosticReport
+from agent.diagnostics import DiagnosticReport, parse_execution_error
 
 
 class TestErrorDiagnostics:

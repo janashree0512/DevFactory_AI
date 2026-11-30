@@ -15,14 +15,15 @@ Security Model:
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
+
 from config import Config, load_config
 
 
 def resolve_safe_path(target_path: str, workspace_dir: Path) -> Path:
     """
     Resolve and validate that target_path is relative and resides strictly inside workspace_dir.
-    
+
     Raises:
         PermissionError: If target_path is absolute or resolves outside workspace_dir.
         ValueError: If target_path is empty.
@@ -59,8 +60,8 @@ def create_file(
     content: str,
     overwrite: bool = False,
     approved: bool = False,
-    config: Optional[Config] = None
-) -> Dict[str, Any]:
+    config: Config | None = None
+) -> dict[str, Any]:
     """
     Create a text file in the sandboxed workspace.
 
@@ -90,11 +91,19 @@ def create_file(
                     ),
                     "approval_required": False
                 }
-            if not approved:
+            if cfg.require_user_approval and not approved:
                 return {
                     "success": False,
                     "filename": filename,
                     "error": f"Overwriting existing file '{filename}' requires explicit user approval.",
+                    "approval_required": True
+                }
+        else:
+            if cfg.require_user_approval and not approved:
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": f"Creating file '{filename}' requires explicit user approval.",
                     "approval_required": True
                 }
 
@@ -120,13 +129,17 @@ def create_file(
 
 def read_file(
     filename: str,
-    config: Optional[Config] = None
-) -> Dict[str, Any]:
+    line_start: int | None = None,
+    line_end: int | None = None,
+    config: Config | None = None
+) -> dict[str, Any]:
     """
     Read the contents of a text file inside the sandboxed workspace.
 
     Args:
         filename: Relative path of the file inside workspace.
+        line_start: Optional 1-based start line number to slice.
+        line_end: Optional 1-based end line number (inclusive) to slice.
         config: Optional configuration instance.
 
     Returns:
@@ -152,12 +165,20 @@ def read_file(
 
         content = target.read_text(encoding="utf-8")
         lines = content.splitlines()
+        total_lines = len(lines)
+
+        if line_start is not None or line_end is not None:
+            s_idx = max(0, line_start - 1) if line_start is not None and line_start > 0 else 0
+            e_idx = min(total_lines, line_end) if line_end is not None and line_end > 0 else total_lines
+            lines = lines[s_idx:e_idx]
+            content = "\n".join(lines)
 
         return {
             "success": True,
             "filename": filename,
             "content": content,
             "line_count": len(lines),
+            "total_lines": total_lines,
             "size_bytes": len(content.encode("utf-8"))
         }
 
@@ -169,8 +190,8 @@ def read_file(
 
 def list_files(
     directory: str = "",
-    config: Optional[Config] = None
-) -> Dict[str, Any]:
+    config: Config | None = None
+) -> dict[str, Any]:
     """
     List files and directories inside the sandboxed workspace.
 
@@ -228,8 +249,8 @@ def list_files(
 def delete_file(
     filename: str,
     approved: bool = False,
-    config: Optional[Config] = None
-) -> Dict[str, Any]:
+    config: Config | None = None
+) -> dict[str, Any]:
     """
     Delete a file from the sandboxed workspace with mandatory user approval.
 
@@ -287,8 +308,8 @@ def edit_file(
     old_text: str,
     new_text: str,
     approved: bool = False,
-    config: Optional[Config] = None
-) -> Dict[str, Any]:
+    config: Config | None = None
+) -> dict[str, Any]:
     """
     Replace exactly one occurrence of old_text with new_text in a workspace file.
 
@@ -375,8 +396,8 @@ def edit_file(
 def search_files(
     pattern: str,
     directory: str = "",
-    config: Optional[Config] = None
-) -> Dict[str, Any]:
+    config: Config | None = None
+) -> dict[str, Any]:
     """
     Grep-like search for a text pattern across workspace files.
 

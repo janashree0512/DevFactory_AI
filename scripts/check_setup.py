@@ -22,8 +22,14 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import load_config, ConfigurationError, mask_key, DEFAULT_MODEL
-from agent.llm_client import GroqClient, LLMAuthenticationError, LLMRateLimitError, LLMConnectionError, LLMClientError
+from agent.llm_client import (
+    GroqClient,
+    LLMAuthenticationError,
+    LLMClientError,
+    LLMConnectionError,
+    LLMRateLimitError,
+)
+from config import DEFAULT_MODEL, ConfigurationError, load_config, mask_key
 
 
 def run_checks():

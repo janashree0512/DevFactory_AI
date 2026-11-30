@@ -6,19 +6,18 @@ error transformations, and token usage accounting without requiring a live API k
 
 import json
 from unittest.mock import MagicMock, patch
+
+import groq
 import pytest
 
-from config import Config, DEFAULT_MODEL
 from agent.llm_client import (
     GroqClient,
     LLMAuthenticationError,
     LLMClientError,
-    LLMConnectionError,
     LLMRateLimitError,
     LLMResponse,
-    ToolCallRequest,
 )
-import groq
+from config import DEFAULT_MODEL, Config
 
 
 @pytest.fixture
@@ -122,6 +121,7 @@ class TestGroqClientMocked:
         response = client.chat(messages=[{"role": "user", "content": "Save hello.py"}])
 
         assert response.has_tool_calls is True
+        assert response.content is None
         assert len(response.tool_calls) == 1
         tc = response.tool_calls[0]
         assert tc.id == "call_abc123"
@@ -135,7 +135,7 @@ class TestGroqClientMocked:
         mock_groq_class.return_value = mock_instance
 
         # Create dummy request and response for AuthenticationError
-        mock_req = MagicMock()
+        MagicMock()
         mock_res = MagicMock(status_code=401)
         mock_instance.chat.completions.create.side_effect = groq.AuthenticationError(
             message="Invalid API Key",
@@ -148,8 +148,9 @@ class TestGroqClientMocked:
             client.chat(messages=[{"role": "user", "content": "hi"}])
         assert "Invalid Groq API Key" in str(exc.value)
 
+    @patch("agent.llm_client.time.sleep", return_value=None)
     @patch("agent.llm_client.Groq")
-    def test_rate_limit_error_transformation(self, mock_groq_class, mock_config):
+    def test_rate_limit_error_transformation(self, mock_groq_class, mock_sleep, mock_config):
         mock_instance = MagicMock()
         mock_groq_class.return_value = mock_instance
 
@@ -210,3 +211,48 @@ class TestGroqClientMocked:
 
         assert "is not available for your Groq key" in str(exc.value)
         assert "Available:" in str(exc.value)
+
+    @patch("agent.llm_client.time.sleep", return_value=None)
+    @patch("agent.llm_client.Groq")
+    def test_internal_server_error_5xx_retried_with_backoff(self, mock_groq_class, mock_sleep, mock_config):
+        mock_instance = MagicMock()
+        mock_groq_class.return_value = mock_instance
+
+        mock_res = MagicMock(status_code=500)
+        err = groq.InternalServerError(
+            message="Internal Server Error",
+            response=mock_res,
+            body={"error": "internal_error"}
+        )
+
+        mock_choice = MagicMock()
+        mock_choice.message.content = "Recovered after 500 error."
+        mock_choice.message.tool_calls = None
+        mock_choice.finish_reason = "stop"
+
+        mock_completion = MagicMock()
+        mock_completion.choices = [mock_choice]
+        mock_completion.usage = MagicMock(prompt_tokens=10, completion_tokens=10, total_tokens=20)
+        mock_completion.model = DEFAULT_MODEL
+
+        # Fails with 500 on attempt 1 and 2, succeeds on attempt 3
+        mock_instance.chat.completions.create.side_effect = [err, err, mock_completion]
+
+        client = GroqClient(config=mock_config)
+        resp = client.chat(messages=[{"role": "user", "content": "hi"}])
+
+        assert resp.content == "Recovered after 500 error."
+        assert mock_instance.chat.completions.create.call_count == 3
+        # Backoff: 2**1 = 2s, 2**2 = 4s
+        assert mock_sleep.call_count == 2
+        mock_sleep.assert_any_call(2)
+        mock_sleep.assert_any_call(4)
+
+    def test_format_tool_schema_delegates_to_registry(self, mock_config):
+        client = GroqClient(config=mock_config)
+        mock_registry = MagicMock()
+        mock_registry.get_groq_schemas.return_value = [{"type": "function", "function": {"name": "test_tool"}}]
+
+        schemas = client.format_tool_schema(mock_registry)
+        mock_registry.get_groq_schemas.assert_called_once()
+        assert schemas == [{"type": "function", "function": {"name": "test_tool"}}]

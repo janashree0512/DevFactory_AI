@@ -13,9 +13,10 @@ Usage:
 
 import sys
 from unittest.mock import MagicMock
+
+from agent.agent import AgentResult, CodeMateAgent, run_agent
+from agent.llm_client import LLMAuthenticationError, LLMResponse, ToolCallRequest
 from config import load_config
-from agent.agent import CodeMateAgent, run_agent, AgentResult
-from agent.llm_client import GroqClient, LLMResponse, ToolCallRequest, LLMAuthenticationError
 from tools.tool_registry import create_default_registry
 
 

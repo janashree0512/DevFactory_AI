@@ -5,13 +5,13 @@ and malicious imports are strictly blocked.
 """
 
 import os
+import subprocess
 import sys
-from pathlib import Path
+
 import pytest
 
 from config import Config
-from tools.execution_tool import run_shell, execute_python, check_python_script_safety
-from tools.file_tools import create_file
+from tools.execution_tool import check_python_script_safety, execute_python, run_shell, run_tests
 
 
 @pytest.fixture
@@ -140,10 +140,32 @@ class TestAllowedCommands:
         assert res["exit_code"] == 0
         assert "1 passed" in res["stdout"]
 
-    def test_pip_dry_run_allowed(self, security_test_config):
+    def test_pip_dry_run_allowed(self, security_test_config, monkeypatch):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append({"cmd": cmd, "kwargs": kwargs})
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout="Would install requests",
+                stderr=""
+            )
+
+        monkeypatch.setattr("tools.execution_tool.subprocess.run", fake_run)
+
         res = run_shell("pip install requests --dry-run", approved=True, config=security_test_config)
         assert res["success"] is True
         assert res["exit_code"] == 0
+        assert "Would install requests" in res["stdout"]
+
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["cmd"] == [sys.executable, "-m", "pip", "install", "requests", "--dry-run"]
+        assert call["kwargs"].get("cwd") == str(security_test_config.workspace_dir.resolve())
+        assert call["kwargs"].get("shell") is False
+        env_passed = call["kwargs"].get("env", {})
+        assert "GROQ_API_KEY" not in env_passed
 
 
 class TestAstSafetyCheck:
@@ -175,3 +197,32 @@ class TestAstSafetyCheck:
         exec_res = execute_python("unsafe_test.py", approved=True, config=security_test_config)
         assert exec_res["success"] is False
         assert "Security violation" in exec_res["error"]
+
+    def test_pytest_ast_scan_blocks_malicious_test_file(self, security_test_config):
+        test_file = security_test_config.workspace_dir / "test_malicious.py"
+        test_file.write_text("import subprocess\ndef test_bad(): pass\n", encoding="utf-8")
+
+        res = run_shell("pytest test_malicious.py", approved=True, config=security_test_config)
+        assert res["success"] is False
+        assert "Security violation" in res["error"]
+        assert "subprocess" in res["error"]
+
+    def test_run_tests_ast_scan_blocks_malicious_test_file(self, security_test_config):
+        test_file = security_test_config.workspace_dir / "test_malicious.py"
+        test_file.write_text("import subprocess\ndef test_bad(): pass\n", encoding="utf-8")
+
+        res = run_tests("test_malicious.py", approved=True, config=security_test_config)
+        assert res["success"] is False
+        assert "Security violation" in res["error"]
+        assert "subprocess" in res["error"]
+
+    def test_python_m_pytest_ast_scan_blocks_directory_target(self, security_test_config):
+        sub_dir = security_test_config.workspace_dir / "test_sub"
+        sub_dir.mkdir(exist_ok=True)
+        bad_file = sub_dir / "test_unsafe.py"
+        bad_file.write_text("import os\ndef test_bad(): os.system('echo bad')\n", encoding="utf-8")
+
+        res = run_shell("python -m pytest test_sub", approved=True, config=security_test_config)
+        assert res["success"] is False
+        assert "Security violation" in res["error"]
+        assert "os.system" in res["error"]

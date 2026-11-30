@@ -13,7 +13,8 @@ Renders developer dashboard views:
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
+
 import streamlit as st
 
 
@@ -42,22 +43,22 @@ def render_welcome_screen(on_example_selected) -> None:
     col1, col2, col3, col4 = st.columns(4)
     with col1:
         st.markdown("""
-        **1. Planning**  
+        **1. Planning**
         Deconstructs requirements into verifiable tasks.
         """)
     with col2:
         st.markdown("""
-        **2. Tool Calling**  
+        **2. Tool Calling**
         First-principles file creation and editing in `workspace/`.
         """)
     with col3:
         st.markdown("""
-        **3. Subprocess Sandbox**  
+        **3. Subprocess Sandbox**
         Isolated execution with timeouts and credential protection.
         """)
     with col4:
         st.markdown("""
-        **4. Error Healing**  
+        **4. Error Healing**
         Categorizes syntax and runtime bugs and re-runs fixes.
         """)
 
@@ -105,7 +106,7 @@ def render_metrics(
         </div>
         """, unsafe_allow_html=True)
     with c4:
-        st.markdown(f"""
+        st.markdown("""
         <div class="metric-pill">
             <div class="metric-pill-label">Environment</div>
             <div class="metric-pill-val">RESTRICTED LOCAL</div>
@@ -116,7 +117,7 @@ def render_metrics(
 def render_terminal_output(
     stdout: str,
     stderr: str,
-    exit_code: Optional[int],
+    exit_code: int | None,
     timed_out: bool = False
 ) -> None:
     """Render a styled terminal box displaying raw subprocess output."""
@@ -146,7 +147,7 @@ def render_terminal_output(
     """, unsafe_allow_html=True)
 
 
-def render_diagnostics(diagnostics: Dict[str, Any]) -> None:
+def render_diagnostics(diagnostics: dict[str, Any]) -> None:
     """Render a structured error diagnostic card."""
     cat = diagnostics.get("category", "error").upper()
     name = diagnostics.get("exception_name", "Exception")
@@ -166,7 +167,7 @@ def render_diagnostics(diagnostics: Dict[str, Any]) -> None:
     """, unsafe_allow_html=True)
 
 
-def render_tool_timeline(action_history: List[Any]) -> None:
+def render_tool_timeline(action_history: list[Any]) -> None:
     """Render chronological tool execution records."""
     if not action_history:
         st.caption("No tool executions recorded yet.")
@@ -208,7 +209,7 @@ def render_code_viewer(workspace_dir: Path) -> None:
             st.caption(f"Path: `workspace/{selected}` | Size: {target_path.stat().st_size} bytes")
 
 
-def render_approval_card(tool_name: str, args: Dict[str, Any], on_approve, on_reject) -> None:
+def render_approval_card(tool_name: str, args: dict[str, Any], on_approve, on_reject) -> None:
     """Render an explicit Human-in-the-Loop approval gate."""
     st.warning("⚠️ **Approval Required Before Execution**")
     st.markdown(f"""

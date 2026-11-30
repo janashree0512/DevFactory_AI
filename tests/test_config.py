@@ -4,19 +4,16 @@ Verifies safe defaults, environment variable overrides, input validation,
 error handling, and workspace directory resolution.
 """
 
-import os
-from pathlib import Path
 import pytest
 
 from config import (
-    Config,
+    DEFAULT_MODEL,
+    PROJECT_ROOT,
+    SUPPORTED_MODELS,
     ConfigurationError,
     load_config,
     parse_bool,
     parse_positive_int,
-    PROJECT_ROOT,
-    DEFAULT_MODEL,
-    SUPPORTED_MODELS,
 )
 
 
@@ -180,4 +177,4 @@ class TestModelNameConsistency:
                         if f'"{forbidden}"' in line or f"'{forbidden}'" in line:
                             hardcoded_violations.append(f"{py_file.name}:{idx} -> {line.strip()}")
 
-        assert not hardcoded_violations, f"Found hardcoded model names in source files:\n" + "\n".join(hardcoded_violations)
+        assert not hardcoded_violations, "Found hardcoded model names in source files:\n" + "\n".join(hardcoded_violations)

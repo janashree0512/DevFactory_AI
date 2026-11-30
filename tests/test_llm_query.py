@@ -12,9 +12,9 @@ Usage:
 
 import sys
 import time
-from unittest.mock import MagicMock
-from config import load_config, ConfigurationError, DEFAULT_MODEL
-from agent.llm_client import GroqClient, LLMAuthenticationError, LLMClientError, LLMResponse
+
+from agent.llm_client import GroqClient, LLMAuthenticationError, LLMClientError
+from config import DEFAULT_MODEL, load_config
 
 
 def run_live_test(client: GroqClient, question: str, system_prompt: str):

@@ -3,14 +3,12 @@ Verification tests for the initial agent module structure and imports.
 """
 
 import config
-import agent
-from agent.prompts import SYSTEM_PROMPT, TASK_PLANNING_TEMPLATE, ERROR_CORRECTION_PROMPT
+from agent.agent import CodeMateAgent
 from agent.llm_client import GroqClient
-from agent.agent import CodeMateAgent, AgentExecutionState
-import tools
-from tools.file_tools import create_file, read_file, list_files, delete_file
-from tools.execution_tool import execute_python, LocalRestrictedExecutor
-from tools.tool_registry import ToolRegistry, create_default_registry
+from agent.prompts import ERROR_CORRECTION_PROMPT, SYSTEM_PROMPT, TASK_PLANNING_TEMPLATE
+from tools.execution_tool import LocalRestrictedExecutor, execute_python
+from tools.file_tools import create_file, delete_file, list_files, read_file
+from tools.tool_registry import create_default_registry
 
 
 def test_agent_package_imports():
@@ -76,7 +74,7 @@ def test_agent_controller_initialization(tmp_path):
     assert step_1["terminated"] is False
     assert step_1["iteration"] == 1
 
-    step_2 = agent_inst.execute_step()
+    agent_inst.execute_step()
     step_3 = agent_inst.execute_step()
     assert step_3["iteration"] == 3
 
