@@ -25,10 +25,11 @@ Design rules (Step 13 / 13b):
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from config import DEFAULT_MODEL, Config, load_config
+from agent.llm_client import DailyQuotaExceededError, LLMAuthenticationError, LLMRateLimitError
+from config import DEFAULT_MODEL, SAFE_MODELS, Config, get_stage_model_map, load_config
 from devfactory.agents.base import AgentContext
 from devfactory.agents.coding import create_developer_agent
 from devfactory.agents.debugging import create_debugger_agent
@@ -49,7 +50,11 @@ from devfactory.orchestrator.gates import (
     evaluate_gate_g5,
     evaluate_gate_g6,
 )
-from devfactory.orchestrator.state import STAGES, PipelineState
+from devfactory.orchestrator.state import (
+    STAGES,
+    PipelineState,
+    collect_stage_artifact_paths,
+)
 from devfactory.orchestrator.traceability import build_traceability_matrix
 
 
@@ -69,6 +74,9 @@ class PipelineConfig:
     min_test_coverage: float = 80.0
     reuse_existing: bool = False
     model_name: str = DEFAULT_MODEL
+    auto_fallback: bool = True
+    use_stage_routing: bool = True
+    stage_models: dict[str, str] = field(default_factory=dict)
     stage_callback: Callable[[str, str, dict[str, Any]], None] | None = None
 
 
@@ -96,15 +104,35 @@ class FactoryPipeline:
             run_id=config.run_id,
             base_dir=self.store.base_dir,
         )
-        self.app_config = app_config or load_config(strict_api_key=False)
+        base_app_cfg = app_config or load_config(strict_api_key=False)
+        self.app_config = replace(base_app_cfg, model_name=config.model_name) if config.model_name else base_app_cfg
         self.llm_client = llm_client
+        if self.llm_client is not None and config.model_name and isinstance(getattr(self.llm_client, "model_name", None), str):
+            self.llm_client.model_name = config.model_name
+        self._exhausted_models: set[str] = set()
 
         # Initialise or resume PipelineState
         if config.resume:
             existing = PipelineState.load(self.store)
             self.state = existing if existing else PipelineState(run_id=config.run_id, idea=config.idea)
+            if existing and not self.config.idea and existing.idea:
+                self.config.idea = existing.idea
+            if existing and existing.model_routing and config.use_stage_routing and not config.stage_models:
+                self.resolved_stage_models = dict(existing.model_routing)
+            else:
+                self.resolved_stage_models = get_stage_model_map(
+                    default_model=config.model_name,
+                    stage_overrides=config.stage_models,
+                    use_stage_routing=config.use_stage_routing,
+                )
         else:
             self.state = PipelineState(run_id=config.run_id, idea=config.idea)
+            self.resolved_stage_models = get_stage_model_map(
+                default_model=config.model_name,
+                stage_overrides=config.stage_models,
+                use_stage_routing=config.use_stage_routing,
+            )
+        self.state.model_routing = dict(self.resolved_stage_models)
 
     # ------------------------------------------------------------------
     # Budget helpers
@@ -192,6 +220,176 @@ class FactoryPipeline:
             pass
 
     @staticmethod
+    def _get_fallback_model(failed_model: str) -> str | None:
+        """Return the next safe model distinct from failed_model, or None if unavailable."""
+        for candidate in SAFE_MODELS:
+            if candidate != failed_model:
+                return candidate
+        return None
+
+    def _switch_active_model(self, new_model: str) -> None:
+        """Switch active model across PipelineConfig, app_config, and llm_client."""
+        self.config.model_name = new_model
+        self.app_config = replace(self.app_config, model_name=new_model)
+        if self.llm_client is not None:
+            if isinstance(getattr(self.llm_client, "model_name", None), str):
+                self.llm_client.model_name = new_model
+            client_cfg = getattr(self.llm_client, "config", None)
+            if client_cfg is not None:
+                try:
+                    self.llm_client.config = replace(client_cfg, model_name=new_model)
+                except Exception:
+                    pass
+
+    def _record_partial_exception_metrics(self, stage_name: str, exc: Exception) -> None:
+        """Attach partial stage telemetry carried by an exception if present."""
+        partial = getattr(exc, "_partial_metrics", None)
+        if isinstance(partial, dict):
+            self.state.add_partial_stage_metrics(stage_name=stage_name, **partial)
+
+    def _log_fallback_result(
+        self,
+        stage_name: str,
+        from_model: str,
+        to_model: str,
+        success: bool,
+        status: str,
+        error: str | None = None,
+    ) -> None:
+        """Emit structured fallback_model_result telemetry."""
+        details: dict[str, Any] = {
+            "from_model": from_model,
+            "to_model": to_model,
+            "model": to_model,
+            "success": success,
+            "status": status,
+        }
+        if error:
+            details["error"] = error
+        self.event_logger.log(
+            stage=stage_name,
+            agent="orchestrator",
+            event_type="fallback_model_result",
+            details=details,
+        )
+
+    def _run_stage_with_recovery(
+        self,
+        stage_name: str,
+        stage_fn: Callable[[], tuple[bool, str | None]],
+    ) -> tuple[bool, str | None, DailyQuotaExceededError | None, str]:
+        """Run a stage with transient retries and optional single fallback-model retry on TPD quota."""
+        success, error_msg = False, None
+        quota_exc: DailyQuotaExceededError | None = None
+        model_used = self.config.model_name
+
+        for attempt in range(1, self.config.max_stage_retries + 1):
+            try:
+                success, error_msg = stage_fn()
+                model_used = self.config.model_name
+                break
+            except DailyQuotaExceededError as exc:
+                self._record_partial_exception_metrics(stage_name, exc)
+                failed_model = self.config.model_name
+                self._exhausted_models.add(failed_model)
+                cand_fallback = self._get_fallback_model(failed_model) if self.config.auto_fallback else None
+                fallback_model = (
+                    cand_fallback
+                    if (cand_fallback is not None and cand_fallback not in self._exhausted_models)
+                    else None
+                )
+
+                if fallback_model is not None:
+                    self.event_logger.log(
+                        stage=stage_name,
+                        agent="orchestrator",
+                        event_type="fallback_model_attempt",
+                        details={"from_model": failed_model, "to_model": fallback_model, "reason": str(exc)},
+                    )
+                    if self.config.stage_callback:
+                        try:
+                            self.config.stage_callback(
+                                stage_name,
+                                "fallback_model_attempt",
+                                {"from_model": failed_model, "to_model": fallback_model},
+                            )
+                        except Exception:
+                            pass
+
+                    self._switch_active_model(fallback_model)
+                    model_used = fallback_model
+                    try:
+                        success, error_msg = stage_fn()
+                        self._log_fallback_result(
+                            stage_name,
+                            failed_model,
+                            fallback_model,
+                            success=bool(success),
+                            status="completed" if success else "failed",
+                            error=None if success else error_msg,
+                        )
+                        break
+                    except DailyQuotaExceededError as fb_exc:
+                        self._record_partial_exception_metrics(stage_name, fb_exc)
+                        self._exhausted_models.add(fallback_model)
+                        quota_exc = fb_exc
+                        error_msg = str(fb_exc)
+                        self._log_fallback_result(
+                            stage_name,
+                            failed_model,
+                            fallback_model,
+                            success=False,
+                            status="paused_quota",
+                            error=error_msg,
+                        )
+                    except Exception as fb_other_exc:
+                        self._record_partial_exception_metrics(stage_name, fb_other_exc)
+                        error_msg = str(fb_other_exc)
+                        self._log_fallback_result(
+                            stage_name,
+                            failed_model,
+                            fallback_model,
+                            success=False,
+                            status="failed",
+                            error=error_msg,
+                        )
+                        break
+                else:
+                    quota_exc = exc
+                    error_msg = str(exc)
+
+                self.event_logger.log(
+                    stage=stage_name,
+                    agent="orchestrator",
+                    event_type="stage_paused_quota",
+                    details={
+                        "attempt": attempt,
+                        "model": model_used,
+                        "error": error_msg,
+                        "limit": quota_exc.limit,
+                        "used": quota_exc.used,
+                        "requested": quota_exc.requested,
+                        "retry_after": quota_exc.retry_after,
+                    },
+                )
+                break
+            except Exception as exc:
+                error_msg = str(exc)
+                self._record_partial_exception_metrics(stage_name, exc)
+                self.event_logger.log(
+                    stage=stage_name,
+                    agent="orchestrator",
+                    event_type="stage_exception_retry",
+                    details={"attempt": attempt, "error": error_msg},
+                )
+                if isinstance(exc, (LLMAuthenticationError, LLMRateLimitError)):
+                    break
+                if attempt < self.config.max_stage_retries:
+                    time.sleep(0.05)
+
+        return success, error_msg, quota_exc, model_used
+
+    @staticmethod
     def _outcome_metrics(outcome: AgentOutcome) -> dict[str, Any]:
         """Extract metric kwargs from an AgentOutcome for PipelineState."""
         return {
@@ -271,6 +469,15 @@ class FactoryPipeline:
 
     def run(self) -> PipelineState:
         """Execute the factory pipeline across all canonical STAGES."""
+        if self.config.resume and self.state.status in {
+            "paused_quota",
+            "failed",
+            "stopped_approval",
+            "stopped_budget",
+        }:
+            self.state.status = "in_progress"
+            self.state.stop_reason = None
+
         self.event_logger.log(
             stage="pipeline",
             agent="orchestrator",
@@ -280,6 +487,7 @@ class FactoryPipeline:
                 "idea": self.config.idea,
                 "resume": self.config.resume,
                 "stages": list(STAGES),
+                "model_routing": self.resolved_stage_models,
             },
         )
         self.state.save(self.store)
@@ -324,45 +532,116 @@ class FactoryPipeline:
                 self._trigger_budget_stop(stage_name, budget_reason or "Budget exceeded")
                 return self.state
 
-            # 3. Execute stage with transient-exception retry policy
+            # 3. Route active model for this stage & execute with recovery
             stage_fn = stage_dispatch.get(stage_name)
             if not stage_fn:
                 continue
 
-            success, error_msg = False, None
-            for attempt in range(1, self.config.max_stage_retries + 1):
-                try:
-                    success, error_msg = stage_fn()
-                    break
-                except Exception as exc:
-                    error_msg = str(exc)
-                    partial = getattr(exc, "_partial_metrics", None)
-                    if isinstance(partial, dict):
-                        self.state.add_partial_stage_metrics(stage_name=stage_name, **partial)
-                    self.event_logger.log(
-                        stage=stage_name,
-                        agent="orchestrator",
-                        event_type="stage_exception_retry",
-                        details={"attempt": attempt, "error": error_msg},
-                    )
-                    if attempt < self.config.max_stage_retries:
-                        time.sleep(0.05)
+            routed_model = self.resolved_stage_models.get(stage_name, self.config.model_name)
+            if routed_model in self._exhausted_models and self.config.auto_fallback:
+                alt_model = self._get_fallback_model(routed_model)
+                if alt_model and alt_model not in self._exhausted_models:
+                    routed_model = alt_model
+            self._switch_active_model(routed_model)
+
+            stage_t0 = time.perf_counter()
+            success, error_msg, quota_exc, stage_model_used = self._run_stage_with_recovery(stage_name, stage_fn)
+            stage_elapsed = max(0.0001, round(time.perf_counter() - stage_t0, 4))
+
+            # Check if stage ended via daily TPD quota exhaustion (recoverable via --resume)
+            if quota_exc is not None:
+                stg_obj = self.state.stages.get(stage_name)
+                extra_dur = (
+                    max(0.0, round(stage_elapsed - stg_obj.duration, 4))
+                    if (stg_obj is not None and stg_obj.duration > 0.0)
+                    else stage_elapsed
+                )
+                drafts = collect_stage_artifact_paths(self.store.run_dir, stage_name)
+                self.state.mark_stage_paused_quota(
+                    stage_name,
+                    error_msg or "Groq daily token quota exceeded.",
+                    duration=extra_dur,
+                    model=stage_model_used,
+                    draft_artifacts=drafts,
+                )
+                self.state.save(self.store)
+                self._persist_metrics(generate_report=True)
+                self.event_logger.log(
+                    stage=stage_name,
+                    agent="orchestrator",
+                    event_type="pipeline_paused_quota",
+                    details={
+                        "stage": stage_name,
+                        "model": stage_model_used,
+                        "duration": self.state.stages[stage_name].duration,
+                        "draft_artifacts": drafts,
+                        "error": error_msg,
+                        "limit": quota_exc.limit,
+                        "used": quota_exc.used,
+                        "requested": quota_exc.requested,
+                        "retry_after": quota_exc.retry_after,
+                    },
+                )
+                if self.config.stage_callback:
+                    try:
+                        self.config.stage_callback(
+                            stage_name,
+                            "paused_quota",
+                            {
+                                "error": error_msg,
+                                "model": stage_model_used,
+                                "duration": self.state.stages[stage_name].duration,
+                                "draft_artifacts": drafts,
+                                "limit": quota_exc.limit,
+                                "used": quota_exc.used,
+                                "requested": quota_exc.requested,
+                                "retry_after": quota_exc.retry_after,
+                            },
+                        )
+                    except Exception:
+                        pass
+                return self.state
 
             # Check if stage ended via mid-stage budget stop
             if self.state.status == "stopped_budget":
                 return self.state
 
             if not success:
+                drafts = collect_stage_artifact_paths(self.store.run_dir, stage_name)
                 stg_obj = self.state.stages.get(stage_name)
+                extra_dur = (
+                    max(0.0, round(stage_elapsed - stg_obj.duration, 4))
+                    if (stg_obj is not None and stg_obj.duration > 0.0)
+                    else stage_elapsed
+                )
                 if stg_obj is None or stg_obj.status != "failed":
-                    self.state.mark_stage_failed(stage_name, error_msg or "Stage failed gate checks")
+                    self.state.mark_stage_failed(
+                        stage_name,
+                        error_msg or "Stage failed gate checks",
+                        duration=extra_dur,
+                        model=stage_model_used,
+                        draft_artifacts=drafts,
+                    )
+                else:
+                    stg_obj.model = stage_model_used
+                    stg_obj.duration = max(stg_obj.duration, stage_elapsed)
+                    stg_obj.draft_artifacts = list(drafts)
+                    stg_obj.artifact_status = "draft" if drafts else "none"
+                    stg_obj.gate_passed = False
+                    self.state.recompute_totals()
                 self.state.save(self.store)
-                self._persist_metrics(generate_report=False)
+                self._persist_metrics(generate_report=True)
                 self.event_logger.log(
                     stage=stage_name,
                     agent="orchestrator",
                     event_type="pipeline_failed",
-                    details={"stage": stage_name, "error": error_msg},
+                    details={
+                        "stage": stage_name,
+                        "model": stage_model_used,
+                        "duration": self.state.stages[stage_name].duration,
+                        "draft_artifacts": drafts,
+                        "error": error_msg,
+                    },
                 )
                 if self.config.stage_callback:
                     try:
@@ -371,8 +650,17 @@ class FactoryPipeline:
                         pass
                 return self.state
 
-            # Stage completion callback
+            # Stage completion bookkeeping & callback
             st_data = self.state.stages.get(stage_name)
+            if st_data is not None:
+                if st_data.status != "skipped":
+                    st_data.model = stage_model_used
+                    if st_data.duration <= 0.0:
+                        st_data.duration = stage_elapsed
+                if st_data.gate_passed is True:
+                    st_data.artifact_status = "passed"
+                    st_data.draft_artifacts = []
+                self.state.recompute_totals()
             if self.config.stage_callback:
                 action = "skipped" if (st_data and st_data.status == "skipped") else "completed"
                 try:

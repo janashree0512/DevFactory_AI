@@ -12,8 +12,9 @@ Design Principles:
 - Safe Defaults: Sensible limits protect against infinite loops and process hangs.
 """
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -74,6 +75,72 @@ SUPPORTED_MODELS: list[str] = [
     "openai/gpt-oss-20b",
     "qwen/qwen3.8-27b",
 ]
+SAFE_MODELS: list[str] = [
+    m for m in SUPPORTED_MODELS if m in {"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
+]
+
+SMALL_MODEL: str = "openai/gpt-oss-20b"
+STRONG_MODEL: str = DEFAULT_MODEL
+
+# Per-stage model routing: smaller model for structured spec/design/docs, stronger model for code/debug/test/review
+STAGE_MODEL_ROUTING: dict[str, str] = {
+    "requirements": SMALL_MODEL,
+    "design": SMALL_MODEL,
+    "development": STRONG_MODEL,
+    "testing": STRONG_MODEL,
+    "debugging": STRONG_MODEL,
+    "review": STRONG_MODEL,
+    "documentation": SMALL_MODEL,
+}
+
+SMALL_ROUTED_STAGES: frozenset[str] = frozenset({"requirements", "design", "documentation"})
+
+
+def parse_stage_model_overrides(raw: str | None) -> dict[str, str]:
+    """Parse stage model overrides from JSON or comma-separated 'stage=model' pairs."""
+    if not raw or not str(raw).strip():
+        return {}
+    text = str(raw).strip()
+    if text.startswith("{"):
+        try:
+            loaded = json.loads(text)
+            if isinstance(loaded, dict):
+                return {
+                    str(k).strip().lower(): str(v).strip()
+                    for k, v in loaded.items()
+                    if str(k).strip() in STAGE_MODEL_ROUTING and str(v).strip()
+                }
+        except json.JSONDecodeError:
+            return {}
+    overrides: dict[str, str] = {}
+    for item in text.split(","):
+        if "=" not in item:
+            continue
+        stg, mdl = item.split("=", 1)
+        stg_clean = stg.strip().lower()
+        mdl_clean = mdl.strip()
+        if stg_clean in STAGE_MODEL_ROUTING and mdl_clean:
+            overrides[stg_clean] = mdl_clean
+    return overrides
+
+
+def get_stage_model_map(
+    default_model: str = DEFAULT_MODEL,
+    stage_overrides: dict[str, str] | None = None,
+    use_stage_routing: bool = True,
+) -> dict[str, str]:
+    """Resolve effective model per canonical stage honoring routing defaults and explicit overrides."""
+    resolved: dict[str, str] = {}
+    base_strong = default_model or STRONG_MODEL
+    overrides = stage_overrides or {}
+    for stg, routed_default in STAGE_MODEL_ROUTING.items():
+        if stg in overrides and str(overrides[stg]).strip():
+            resolved[stg] = str(overrides[stg]).strip()
+        elif use_stage_routing:
+            resolved[stg] = routed_default if stg in SMALL_ROUTED_STAGES else base_strong
+        else:
+            resolved[stg] = base_strong
+    return resolved
 
 
 def mask_key(key: str | None) -> str:
@@ -129,6 +196,9 @@ class Config:
 
     # Root Path
     project_root: Path
+
+    # Optional per-stage model routing table
+    stage_models: dict[str, str] = field(default_factory=lambda: dict(STAGE_MODEL_ROUTING))
 
     def ensure_workspace(self) -> Path:
         """
@@ -226,6 +296,12 @@ def load_config(env_file: Path | str | None = None, strict_api_key: bool = False
         workspace_path = workspace_path.resolve()
 
     # 6. Instantiate configuration object
+    env_stage_overrides = parse_stage_model_overrides(os.getenv("STAGE_MODELS"))
+    resolved_stage_models = get_stage_model_map(
+        default_model=model_name,
+        stage_overrides=env_stage_overrides,
+        use_stage_routing=True,
+    )
     config = Config(
         groq_api_key=groq_api_key,
         model_name=model_name,
@@ -235,7 +311,8 @@ def load_config(env_file: Path | str | None = None, strict_api_key: bool = False
         max_tool_output_chars=max_tool_output_chars,
         max_history_messages=max_history_messages,
         workspace_dir=workspace_path,
-        project_root=PROJECT_ROOT
+        project_root=PROJECT_ROOT,
+        stage_models=resolved_stage_models,
     )
 
     # 7. Auto-create workspace folder on configuration load

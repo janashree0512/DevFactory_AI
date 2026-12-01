@@ -130,19 +130,19 @@ Total Duration: 425.72s | Total Tokens: 52,958 (36,607 prompt + 16,351 completio
 Stop Reason: Groq 413 TPM rate limit (Limit 8,000, Requested 8,130); --resume failed because .env had placeholder GROQ_API_KEY
 ```
 
-### 2. Saved Completed Run (`runs/run_library_api`) & Benchmark Record (`benchmarks/eval_results.json`)
+### 2. Offline / Deterministic Demo Run (`runs/run_library_api`) & Benchmark Record (`benchmarks/eval_results.json`)
 
-The completed reference run in `runs/run_library_api/RUN_REPORT.md` (created prior to per-stage token logging, so `state.json` honestly records `0` tokens / `0.30s` / `agent_invoked: no`) contains:
+The `runs/run_library_api` folder is an **offline / deterministic demo run** (`agent_invoked: no`, `0` tokens, `0.30s` — no live LLM agents were invoked when recording `state.json`). Its saved `RUN_REPORT.md` contains:
 
 ```text
-Run ID: run_library_api | Idea: Build a library management REST API | Status: COMPLETED
-Requirements: R-001..R-015 (15 requirements) | Gate G1: PASSED
-Design:       8 modules, 16 manifest files, 11 endpoints, 4 data models | Gate G2: PASSED
-Development:  8 src/ files compile + ruff clean | Gate G3: PASSED
-Testing:      13/13 passed in 3.45s, 71.0% coverage (under prior 70.0% threshold) | Gate G4: PASSED
+Run ID: run_library_api (Offline Demo — no LLM calls) | Idea: Build a library management REST API | Status: COMPLETED
+Requirements: R-001..R-015 (15 requirements) | Gate G1: PASSED (deterministic)
+Design:       8 modules, 16 manifest files, 11 endpoints, 4 data models | Gate G2: PASSED (deterministic)
+Development:  8 src/ files compile + ruff clean | Gate G3: PASSED (deterministic)
+Testing:      13/13 passed in 3.45s, 71.0% coverage (under prior 70.0% threshold) | Gate G4: PASSED (deterministic)
 Debugging:    SKIPPED (0 defects)
-Review:       0 critical, 0 major, 0 minor findings | Gate G5: PASSED
-Documentation: README.md + docs/ARCHITECTURE.md | Gate G6: PASSED
+Review:       0 critical, 0 major, 0 minor findings | Gate G5: PASSED (deterministic)
+Documentation: README.md + docs/ARCHITECTURE.md | Gate G6: PASSED (deterministic)
 Traceability: 6 PASSED, 4 UNTESTED (R-005, R-008, R-009, R-010 keyword/test-name mismatches)
 ```
 
@@ -302,6 +302,30 @@ python -m pytest tests --cov=. --cov-report=term-missing -q
 # Lint
 python -m ruff check .
 ```
+
+---
+
+## Troubleshooting
+
+### Groq Daily Token Quota (TPD — 200,000 tokens/day)
+
+On Groq's on-demand tier, models such as `openai/gpt-oss-120b` and `openai/gpt-oss-20b` enforce both a per-minute limit (`8,000` TPM) and a daily limit (`200,000` TPD):
+
+- **TPM (per-minute) 429 responses** automatically back off and retry.
+- **TPD (daily) 429 responses** cannot succeed with short retries, so DevFactory AI stops immediately without retrying, saves all completed stage artifacts and metrics, and marks the run as `paused_quota` (not `failed`).
+
+**How to recover:**
+
+1. **Wait for the daily quota window to reset** (see the wait duration reported in the pause banner or `state.json`), then resume from the exact paused stage without losing completed work:
+   ```bash
+   python factory.py run --resume <run_id>
+   ```
+   Or click **`🔄 Resume Run (--resume)`** in the Streamlit dashboard (`streamlit run devfactory/ui/app.py`).
+2. **Resume immediately with another model** that has remaining quota (for example `openai/gpt-oss-20b`), either via CLI or via **Resume Model** in the UI:
+   ```bash
+   python factory.py run --resume <run_id> --model openai/gpt-oss-20b
+   ```
+   > **Note:** Resuming with a smaller model (`openai/gpt-oss-20b`) uses a different model quota pool and may change code-generation and review output quality compared to `openai/gpt-oss-120b`.
 
 ---
 

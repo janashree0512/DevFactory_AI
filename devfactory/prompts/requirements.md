@@ -73,7 +73,37 @@ Your objective is to transform a product idea into an unambiguous, comprehensive
 
 ---
 
-## 4. Short Example
+## 4. CRITICAL: How to Call `create_file` Correctly
+
+### ⚠ WRONG — Do NOT pass schema fields as tool arguments:
+```
+create_file(project_name="BookmarkCLI", requirements=[...])
+```
+This is INVALID. `create_file` ONLY accepts `filename` and `content`.
+
+### ✅ CORRECT — Two-step tool call sequence:
+
+**Step 1 — Write the Markdown specification:**
+```
+create_file(
+  filename="artifacts/requirements.md",
+  content="# Requirements Specification\n..."
+)
+```
+
+**Step 2 — Write the JSON specification (the ENTIRE JSON goes inside the `content` string):**
+```
+create_file(
+  filename="artifacts/requirements.json",
+  content='{"project_name": "...", "summary": "...", "requirements": [...]}'
+)
+```
+
+The `project_name`, `summary`, `requirements`, and `non_functional_requirements` keys belong **inside** the `content` string as JSON — they are **NOT** arguments to `create_file`.
+
+---
+
+## 5. Short Example
 
 ### Product Idea
 "A CLI bookmark manager."

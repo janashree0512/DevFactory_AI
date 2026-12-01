@@ -11,6 +11,7 @@ import groq
 import pytest
 
 from agent.llm_client import (
+    DailyQuotaExceededError,
     GroqClient,
     LLMAuthenticationError,
     LLMClientError,
@@ -256,3 +257,96 @@ class TestGroqClientMocked:
         schemas = client.format_tool_schema(mock_registry)
         mock_registry.get_groq_schemas.assert_called_once()
         assert schemas == [{"type": "function", "function": {"name": "test_tool"}}]
+
+    @patch("agent.llm_client.Groq")
+    def test_tool_use_failed_400_returns_recoverable_tool_error(self, mock_groq_class, mock_config):
+        """Groq HTTP 400 tool_use_failed returns a recoverable __error__ tool call instead of crashing."""
+        mock_instance = MagicMock()
+        mock_groq_class.return_value = mock_instance
+
+        mock_res = MagicMock(status_code=400)
+        mock_instance.chat.completions.create.side_effect = groq.BadRequestError(
+            message=(
+                "Error code: 400 - {'error': {'message': \"Tool call validation failed: missing properties: "
+                "'filename', 'content'\", 'code': 'tool_use_failed', "
+                "'failed_generation': '{\"name\": \"create_file\", \"arguments\": {\"project_name\": \"X\"}}'}}"
+            ),
+            response=mock_res,
+            body={"error": {"code": "tool_use_failed"}},
+        )
+
+        client = GroqClient(config=mock_config)
+        resp = client.chat(messages=[{"role": "user", "content": "hi"}])
+
+        assert resp.has_tool_calls is True
+        assert resp.tool_calls[0].tool_name == "create_file"
+        assert resp.tool_calls[0].arguments["__error__"] == "malformed_json"
+
+    @patch("agent.llm_client.time.sleep", return_value=None)
+    @patch("agent.llm_client.Groq")
+    def test_tpd_429_does_not_retry_and_redacts_secrets(self, mock_groq_class, mock_sleep, mock_config):
+        """Daily TPD 429 raises DailyQuotaExceededError immediately with 0 retries and redacted text."""
+        mock_instance = MagicMock()
+        mock_groq_class.return_value = mock_instance
+
+        mock_res = MagicMock(status_code=429)
+        tpd_msg = (
+            "Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-20b` "
+            "with key gsk_FakeSecretKeyValue1234567890abcdef service tier `on_demand` on tokens per day (TPD): "
+            "Limit 200000, Used 198940, Requested 1814. Please try again in 5m25.728s. Need more tokens'}}"
+        )
+        mock_instance.chat.completions.create.side_effect = groq.RateLimitError(
+            message=tpd_msg,
+            response=mock_res,
+            body={"error": {"message": "Rate limit reached on tokens per day (TPD)"}},
+        )
+
+        client = GroqClient(config=mock_config)
+        with pytest.raises(DailyQuotaExceededError) as exc_info:
+            client.chat(messages=[{"role": "user", "content": "hi"}])
+
+        err = exc_info.value
+        assert isinstance(err, LLMRateLimitError)
+        assert err.limit == 200000
+        assert err.used == 198940
+        assert err.requested == 1814
+        assert err.retry_after == "5m25.728s"
+        assert "gsk_FakeSecretKeyValue" not in str(err)
+        assert "[REDACTED_SECRET]" in str(err)
+        assert mock_instance.chat.completions.create.call_count == 1
+        assert mock_sleep.call_count == 0
+
+    @patch("agent.llm_client.time.sleep", return_value=None)
+    @patch("agent.llm_client.Groq")
+    def test_tpm_429_still_retries_with_backoff(self, mock_groq_class, mock_sleep, mock_config):
+        """Per-minute TPM 429 keeps backoff-and-retry behavior rather than raising DailyQuotaExceededError."""
+        mock_instance = MagicMock()
+        mock_groq_class.return_value = mock_instance
+
+        mock_res = MagicMock(status_code=429)
+        tpm_err = groq.RateLimitError(
+            message=(
+                "Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` "
+                "on tokens per minute (TPM): Limit 8000, Used 7900, Requested 500. Please try again in 4.5s.'}}"
+            ),
+            response=mock_res,
+            body={"error": {"message": "TPM limit"}},
+        )
+
+        mock_choice = MagicMock()
+        mock_choice.message.content = "Recovered after TPM backoff."
+        mock_choice.message.tool_calls = None
+        mock_choice.finish_reason = "stop"
+        mock_completion = MagicMock()
+        mock_completion.choices = [mock_choice]
+        mock_completion.usage = MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+        mock_completion.model = DEFAULT_MODEL
+
+        mock_instance.chat.completions.create.side_effect = [tpm_err, tpm_err, mock_completion]
+
+        client = GroqClient(config=mock_config)
+        resp = client.chat(messages=[{"role": "user", "content": "hi"}])
+
+        assert resp.content == "Recovered after TPM backoff."
+        assert mock_instance.chat.completions.create.call_count == 3
+        assert mock_sleep.call_count == 2

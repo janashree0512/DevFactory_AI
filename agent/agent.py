@@ -59,15 +59,27 @@ def truncate_tool_output(result: dict[str, Any], max_chars: int) -> dict[str, An
     return sanitized
 
 
-def compress_conversation_history(messages: list[dict[str, Any]], max_messages: int) -> list[dict[str, Any]]:
+def _serialized_chars(msgs: list[dict[str, Any]]) -> int:
+    """Estimate serialized character length across a list of chat messages."""
+    try:
+        return len(json.dumps(msgs, default=str))
+    except Exception:
+        return sum(len(str(m)) for m in msgs)
+
+
+def compress_conversation_history(
+    messages: list[dict[str, Any]],
+    max_messages: int,
+    max_chars: int = 16000,
+) -> list[dict[str, Any]]:
     """
-    Keep total conversation history under max_messages while preserving:
+    Keep total conversation history under max_messages and max_chars while preserving:
     1. System prompt (messages[0])
     2. Original user task (messages[1])
     3. Tool-call / tool-result pairing integrity (never split an assistant message from its tool response)
     Oldest intermediate tool messages are compressed into compact summaries.
     """
-    if len(messages) <= max_messages or len(messages) <= 3:
+    if (len(messages) <= max_messages and _serialized_chars(messages) <= max_chars) or len(messages) <= 3:
         return messages
 
     # Always keep system prompt and original task
@@ -75,10 +87,8 @@ def compress_conversation_history(messages: list[dict[str, Any]], max_messages: 
     user_task_msg = messages[1]
     rest = list(messages[2:])
 
-    # We need to drop/compress from the front of `rest` until total <= max_messages
-    # Make sure we don't break tool_call - tool result pairs.
-    # Group messages into coherent units:
-    # An assistant message with tool_calls followed by its tool responses is a single unit.
+    # We need to drop/compress from the front of `rest` until within limits.
+    # Group messages into coherent units so tool_call - tool result pairs never split.
     units: list[list[dict[str, Any]]] = []
     i = 0
     while i < len(rest):
@@ -94,23 +104,39 @@ def compress_conversation_history(messages: list[dict[str, Any]], max_messages: 
             units.append([msg])
             i += 1
 
-    # While total count exceeds max_messages, compress the oldest unit if it's a tool-call unit
-    # A compressed unit becomes a single user/system note or compressed assistant note
+    # Compress oldest units first when either message count or char budget is exceeded
     compressed_units: list[list[dict[str, Any]]] = []
     total_msgs = 2 + sum(len(u) for u in units)
+    base_chars = _serialized_chars([system_msg, user_task_msg])
+    unit_chars = [_serialized_chars(u) for u in units]
+    total_chars = base_chars + sum(unit_chars)
 
     for idx, unit in enumerate(units):
-        # Keep compressing oldest units until total_msgs <= max_messages or only recent 2 units remain
-        if total_msgs > max_messages and idx < len(units) - 2:
-            tool_names = []
+        keep_tail = 1 if total_chars > max_chars else 2
+        need_compress = (total_msgs > max_messages or total_chars > max_chars) and idx < len(units) - keep_tail
+        if need_compress:
+            tool_desc = []
             for m in unit:
                 if m.get("role") == "assistant" and m.get("tool_calls"):
                     for tc in m["tool_calls"]:
-                        fn = tc.get("function", {}).get("name", "unknown")
-                        tool_names.append(fn)
-            summary_text = f"[Prior step summary: Agent executed tool(s): {', '.join(tool_names) if tool_names else 'action'}]"
+                        fn_obj = tc.get("function", {})
+                        fn = fn_obj.get("name", "unknown")
+                        args_raw = str(fn_obj.get("arguments", ""))
+                        hint = ""
+                        try:
+                            ad = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
+                            if isinstance(ad, dict) and ad.get("filename"):
+                                hint = f"('{ad['filename']}')"
+                        except Exception:
+                            pass
+                        tool_desc.append(f"{fn}{hint}")
+            summary_text = (
+                f"[Prior step summary: Agent executed {', '.join(tool_desc) if tool_desc else 'action'}. "
+                f"Do not re-read identical files; proceed to next step.]"
+            )
             compressed_msg = {"role": "system", "content": summary_text}
             total_msgs = total_msgs - len(unit) + 1
+            total_chars = total_chars - unit_chars[idx] + _serialized_chars([compressed_msg])
             compressed_units.append([compressed_msg])
         else:
             compressed_units.append(unit)
@@ -421,6 +447,7 @@ class CodeMateAgent:
 
         # 2. Main Agent Execution Loop
         failure_tracker: dict[str, int] = {}
+        read_counts: dict[str, int] = {}
         repeated_failure_intervened: bool = False
 
         while current_iteration < limit:
@@ -485,21 +512,49 @@ class CodeMateAgent:
                 for tool_call in llm_response.tool_calls:
                     # Check if tool call arguments was a malformed JSON error from llm_client
                     if isinstance(tool_call.arguments, dict) and tool_call.arguments.get("__error__") == "malformed_json":
-                        raw_invalid = tool_call.arguments.get("raw", "")
+                        raw_invalid = str(tool_call.arguments.get("raw", ""))
                         logger.warning("[Iter %d] Malformed JSON received for tool '%s': %s", current_iteration, tool_call.tool_name, raw_invalid)
+                        extra_hint = ""
+                        if "missing properties" in raw_invalid or "did not match schema" in raw_invalid:
+                            extra_hint = (
+                                " Put the entire file text or JSON inside the 'content' string argument and pass"
+                                " 'filename' as a string; do NOT pass JSON object keys as top-level tool arguments."
+                            )
                         tool_response_msg: dict[str, Any] = {
                             "role": "tool",
                             "tool_call_id": tool_call.id,
                             "name": tool_call.tool_name,
                             "content": json.dumps({
                                 "success": False,
-                                "error": f"Invalid JSON in tool call arguments for '{tool_call.tool_name}'. Please resend the tool call with strictly valid JSON syntax."
+                                "error": (
+                                    f"Invalid JSON or schema in tool call arguments for '{tool_call.tool_name}'."
+                                    f"{extra_hint} Please resend the tool call with strictly valid JSON syntax."
+                                ),
                             })
                         }
                         self.messages.append(tool_response_msg)
                         continue
 
+                    if tool_call.tool_name == "read_file" and isinstance(tool_call.arguments, dict):
+                        rk = json.dumps(tool_call.arguments, sort_keys=True, default=str)
+                        read_counts[rk] = read_counts.get(rk, 0) + 1
+                        if read_counts[rk] > 1:
+                            fname = tool_call.arguments.get("filename", "file")
+                            msg = (
+                                f"Already read '{fname}' with the exact same arguments and no edits occurred. "
+                                f"Stop re-reading and proceed directly to writing code/tests or running tests."
+                            )
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_call_id": tool_call.id,
+                                "name": tool_call.tool_name,
+                                "content": json.dumps({"success": False, "error": msg}),
+                            })
+                            continue
+
                     record = self._execute_tool_call(tool_call, current_iteration)
+                    if record.success and tool_call.tool_name in {"create_file", "edit_file"}:
+                        read_counts.clear()
                     action_history.append(record)
                     if self.state:
                         self.state.log_action(tool_call.tool_name, record.result)

@@ -58,6 +58,24 @@ def generate_run_report(
     lines.append(f"**Run Status**: `{status_str}` | **Total Duration**: {dur_str} | **Total Tokens**: {metrics.total_tokens} | **Iterations**: {metrics.total_iterations}")
     lines.append("")
 
+    # 1b. Model Routing Summary
+    if metrics.model_routing or any(sm.model for sm in metrics.stages.values()):
+        lines.append("## Model Routing")
+        lines.append("")
+        lines.append("| Stage | Configured Model | Actual Model Used | Notes |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for stg_name in STAGES:
+            sm = metrics.stages.get(stg_name)
+            routed_mdl = metrics.model_routing.get(stg_name, "-")
+            actual_mdl = (sm.model if sm and sm.model else "-")
+            note = (
+                "Fallback switched"
+                if (routed_mdl != "-" and actual_mdl != "-" and routed_mdl != actual_mdl)
+                else ("Skipped" if sm and sm.status == "skipped" else "Routed")
+            )
+            lines.append(f"| `{stg_name}` | {routed_mdl} | {actual_mdl} | {note} |")
+        lines.append("")
+
     # 2. Mermaid Stage Timeline Diagram
     lines.append("## SDLC Stage Workflow")
     lines.append("")
@@ -75,13 +93,21 @@ def generate_run_report(
     # 3. Stage Summary Table
     lines.append("## Stage Execution Summary")
     lines.append("")
-    lines.append("| Stage | Agent | Status | Invoked | Duration | Gate Result | Attempts |")
-    lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+    lines.append("| Stage | Agent | Status | Invoked | Duration | Gate Result | Attempts | Model |")
+    lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
     for stg_name in STAGES:
         sm = metrics.stages.get(stg_name)
         if sm is None:
             continue
-        gate_icon = "Passed" if sm.gate_passed is True else ("Failed" if sm.gate_passed is False else "N/A")
+        is_draft = bool(sm.artifact_status == "draft" or sm.draft_artifacts)
+        if is_draft:
+            gate_icon = "Draft (Not Passed)"
+        elif sm.gate_passed is True:
+            gate_icon = "Passed"
+        elif sm.gate_passed is False:
+            gate_icon = "Failed"
+        else:
+            gate_icon = "N/A"
         gate_display = f"{sm.gate_name} ({gate_icon})" if sm.gate_name else gate_icon
 
         # Honest status label from code-path flags (never inferred from token counts)
@@ -95,25 +121,27 @@ def generate_run_report(
             status_label = sm.status
 
         invoked_label = "yes" if sm.agent_invoked else ("reused" if sm.reused else "no")
+        model_label = sm.model or "-"
         lines.append(
-            f"| `{stg_name}` | {sm.agent} | {status_label} | {invoked_label} | {_fmt_dur(sm.duration)} | {gate_display} | {sm.attempts} |"
+            f"| `{stg_name}` | {sm.agent} | {status_label} | {invoked_label} | {_fmt_dur(sm.duration)} | {gate_display} | {sm.attempts} | {model_label} |"
         )
     lines.append("")
 
     # 4. Metrics Table
     lines.append("## Resource & Performance Metrics")
     lines.append("")
-    lines.append("| Stage / Agent | Prompt Tokens | Completion Tokens | Total Tokens | Duration | Iterations | Correction Attempts | Tool Calls |")
-    lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+    lines.append("| Stage / Agent | Model | Prompt Tokens | Completion Tokens | Total Tokens | Duration | Iterations | Correction Attempts | Tool Calls |")
+    lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
     for stg_name in STAGES:
         sm = metrics.stages.get(stg_name)
         if sm is None:
             continue
+        model_label = sm.model or "-"
         lines.append(
-            f"| `{stg_name}` ({sm.agent}) | {sm.prompt_tokens} | {sm.completion_tokens} | {sm.total_tokens} | {_fmt_dur(sm.duration)} | {sm.iterations} | {sm.correction_attempts} | {sm.tool_calls} |"
+            f"| `{stg_name}` ({sm.agent}) | {model_label} | {sm.prompt_tokens} | {sm.completion_tokens} | {sm.total_tokens} | {_fmt_dur(sm.duration)} | {sm.iterations} | {sm.correction_attempts} | {sm.tool_calls} |"
         )
     lines.append(
-        f"| **TOTAL** | **{metrics.total_prompt_tokens}** | **{metrics.total_completion_tokens}** | **{metrics.total_tokens}** | **{_fmt_dur(metrics.total_duration)}** | **{metrics.total_iterations}** | **{metrics.total_correction_attempts}** | **{metrics.total_tool_calls}** |"
+        f"| **TOTAL** | - | **{metrics.total_prompt_tokens}** | **{metrics.total_completion_tokens}** | **{metrics.total_tokens}** | **{_fmt_dur(metrics.total_duration)}** | **{metrics.total_iterations}** | **{metrics.total_correction_attempts}** | **{metrics.total_tool_calls}** |"
     )
     lines.append("")
 
@@ -137,7 +165,15 @@ def generate_run_report(
         # G4: also check testing stage if debugging was skipped
         if gid == "G4" and (sm is None or sm.gate_passed is None):
             sm = metrics.stages.get("testing")
-        status_disp = "Passed" if (sm and sm.gate_passed) else ("Failed" if (sm and sm.gate_passed is False) else "Not Evaluated")
+        is_draft = bool(sm and (sm.artifact_status == "draft" or sm.draft_artifacts))
+        if sm and sm.gate_passed is True and not is_draft:
+            status_disp = "Passed"
+        elif sm and is_draft:
+            status_disp = "Draft (Not Passed)"
+        elif sm and sm.gate_passed is False:
+            status_disp = "Failed"
+        else:
+            status_disp = "Not Evaluated"
         msg = (sm.gate_message if sm and sm.gate_message else (sm.error if sm and sm.error else "No gate execution recorded."))
         msg_clean = msg.replace("\n", " ").replace("|", "\\|")
         lines.append(f"| `{gid}` | {gname} | `{gstage}` | {status_disp} | {msg_clean} |")
@@ -146,11 +182,20 @@ def generate_run_report(
     # 6. Test & Coverage Summary
     lines.append("## Test Execution & Coverage Summary")
     lines.append("")
+    test_sm = metrics.stages.get("testing")
+    dbg_sm = metrics.stages.get("debugging")
+    g4_passed = bool(
+        (dbg_sm and dbg_sm.gate_passed is True and dbg_sm.artifact_status != "draft")
+        or (test_sm and test_sm.gate_passed is True and test_sm.artifact_status != "draft")
+    )
     test_report_file = artifacts_dir / "test_report.json"
     if test_report_file.exists():
         try:
             with open(test_report_file, encoding="utf-8") as f:
                 tr_data = json.load(f)
+            if not g4_passed:
+                lines.append("> **Note**: Draft test artifact — Gate G4 has not passed yet.")
+                lines.append("")
             total_t = tr_data.get("total", 0)
             passed_t = tr_data.get("passed", 0)
             failed_t = tr_data.get("failed", 0)
@@ -220,11 +265,16 @@ def generate_run_report(
     # 8. Code Review Findings
     lines.append("## Code Review Findings")
     lines.append("")
+    rev_sm = metrics.stages.get("review")
+    g5_passed = bool(rev_sm and rev_sm.gate_passed is True and rev_sm.artifact_status != "draft")
     review_json_file = artifacts_dir / "review.json"
     if review_json_file.exists():
         try:
             with open(review_json_file, encoding="utf-8") as f:
                 rev_data = json.load(f)
+            if not g5_passed:
+                lines.append("> **Note**: Draft review artifact — Gate G5 has not passed yet.")
+                lines.append("")
             findings = rev_data.get("findings", [])
             if findings:
                 crit_count = sum(1 for f in findings if str(f.get("severity")).lower() == "critical")
@@ -239,8 +289,10 @@ def generate_run_report(
                     sev = str(fn.get("severity", "minor")).upper()
                     desc = str(fn.get("description") or fn.get("message") or "").replace("|", "/")
                     lines.append(f"| `{fn.get('file')}` | {fn.get('line', '-')} | `{sev}` | {desc} |")
-            else:
+            elif g5_passed:
                 lines.append("No security or maintainability issues identified. Clean code review scan.")
+            else:
+                lines.append("Zero findings listed in draft `review.json`, but Gate G5 has not passed.")
         except Exception as exc:
             lines.append(f"_Error parsing review.json: {exc}_")
     else:
@@ -265,6 +317,10 @@ def generate_run_report(
             ):
                 continue
             issues.append(f"**Stage `{stg_name}` Gate Failure**: {sm.gate_message or 'Gate check failed'}")
+        if sm.draft_artifacts:
+            issues.append(
+                f"**Stage `{stg_name}` Draft Artifacts (Not Gate-Verified)**: {', '.join(f'`{p}`' for p in sm.draft_artifacts)}"
+            )
 
     # Check test failures
     if test_report_file.exists():

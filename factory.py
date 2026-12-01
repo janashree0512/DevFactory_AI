@@ -18,11 +18,20 @@ import os
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from config import DEFAULT_MODEL, PLACEHOLDER_KEY, load_config
+from config import (
+    DEFAULT_MODEL,
+    PLACEHOLDER_KEY,
+    STAGE_MODEL_ROUTING,
+    get_stage_model_map,
+    load_config,
+    parse_stage_model_overrides,
+)
 from devfactory.artifacts.store import ArtifactStore
+from devfactory.observability.cost_estimator import estimate_run_token_range, evaluate_quota_warning
 from devfactory.observability.metrics import collect_run_metrics, save_run_metrics
 from devfactory.observability.report import generate_run_report
 from devfactory.orchestrator.pipeline import FactoryPipeline, PipelineConfig
@@ -166,14 +175,39 @@ def handle_run_command(
     idea: str,
     run_id: str | None = None,
     approve_stages: bool = False,
-    model: str = DEFAULT_MODEL,
+    model: str | None = None,
     max_tokens: int = 500000,
     resume: str | None = None,
     interactive: bool = False,
     base_dir: str | None = None,
+    stage_models: dict[str, str] | str | None = None,
+    use_stage_routing: bool | None = None,
 ) -> int:
     """Execute the multi-agent pipeline for a product idea with colored stage output."""
     runs_root = Path(base_dir) if base_dir else Path("runs")
+    parsed_overrides = (
+        parse_stage_model_overrides(stage_models)
+        if isinstance(stage_models, str)
+        else dict(stage_models or {})
+    )
+    if use_stage_routing is not None:
+        routing_enabled = use_stage_routing
+    elif model is not None:
+        routing_enabled = False
+    else:
+        routing_enabled = True
+
+    effective_model = model or DEFAULT_MODEL
+    resolved_stage_map = get_stage_model_map(
+        default_model=effective_model,
+        stage_overrides=parsed_overrides,
+        use_stage_routing=routing_enabled,
+    )
+    estimate = estimate_run_token_range(
+        stage_routing_enabled=routing_enabled,
+        stage_models=resolved_stage_map,
+    )
+
     if resume:
         target_run_id = resume
         is_resuming = True
@@ -199,7 +233,16 @@ def handle_run_command(
     print(f" {TermColor.c('Run ID:', TermColor.BOLD)}      {target_run_id}")
     if idea:
         print(f" {TermColor.c('Product Idea:', TermColor.BOLD)} {idea}")
-    print(f" {TermColor.c('Model:', TermColor.BOLD)}        {model}")
+    if routing_enabled or parsed_overrides:
+        small_stgs = [s for s in STAGES if resolved_stage_map.get(s) != effective_model]
+        print(f" {TermColor.c('Model:', TermColor.BOLD)}        {effective_model} (stage routing active; small: {', '.join(small_stgs) or 'none'})")
+    else:
+        print(f" {TermColor.c('Model:', TermColor.BOLD)}        {effective_model}")
+    if estimate.get("has_benchmark"):
+        print(
+            f" {TermColor.c('Est. Tokens:', TermColor.BOLD)}  ~{estimate['low']:,}–{estimate['high']:,} "
+            f"(benchmark: {estimate['benchmark_tokens']:,})"
+        )
     print(f" {TermColor.c('Token Budget:', TermColor.BOLD)} {max_tokens:,}")
     print(f" {TermColor.c('Approvals:', TermColor.BOLD)}   {'Enabled (--approve-stages)' if approve_stages else 'Disabled (Autonomous)'}")
     print(f" {TermColor.c('Reuse Existing:', TermColor.BOLD)} Disabled (fresh generation)")
@@ -208,11 +251,16 @@ def handle_run_command(
     print()
 
     store = ArtifactStore(run_id=target_run_id, base_dir=runs_root)
-    app_cfg = load_config(strict_api_key=False)
+    app_cfg = replace(load_config(strict_api_key=False), model_name=effective_model, stage_models=resolved_stage_map)
     live_llm = None
     if app_cfg.groq_api_key and app_cfg.groq_api_key != PLACEHOLDER_KEY:
         from agent.llm_client import GroqClient
         live_llm = GroqClient(app_cfg)
+        if not str(app_cfg.groq_api_key).startswith("mock"):
+            quota_headers = live_llm.fetch_rate_limit_headers(effective_model)
+            quota_warn = evaluate_quota_warning(estimate, quota_headers)
+            if quota_warn:
+                print(f"  {TermColor.c('⚠️  ' + quota_warn, TermColor.YELLOW)}\n")
 
     # Live progress reporter callback
     def live_stage_callback(stage_name: str, event_action: str, details: dict[str, Any]):
@@ -243,6 +291,13 @@ def handle_run_command(
         elif event_action == "stopped_budget":
             reason = details.get("reason", "Budget exceeded")
             print(f"  {TermColor.c('⏸', TermColor.YELLOW)} {prefix} ... {TermColor.c('STOPPED (BUDGET)', TermColor.YELLOW)}: {reason}")
+        elif event_action == "paused_quota":
+            reason = details.get("error", "Daily token quota exceeded")
+            print(f"  {TermColor.c('⏸', TermColor.YELLOW)} {prefix} ... {TermColor.c('PAUSED (DAILY QUOTA)', TermColor.YELLOW)}: {reason}")
+        elif event_action == "fallback_model_attempt":
+            fm = details.get("from_model", "")
+            tm = details.get("to_model", "")
+            print(f"  {TermColor.c('🔄', TermColor.YELLOW)} {prefix} ... {TermColor.c(f'FALLBACK ({fm} -> {tm})', TermColor.YELLOW)}")
 
     config = PipelineConfig(
         idea=idea,
@@ -252,7 +307,9 @@ def handle_run_command(
         interactive=interactive,
         global_max_tokens=max_tokens,
         reuse_existing=False,
-        model_name=model,
+        model_name=effective_model,
+        use_stage_routing=routing_enabled,
+        stage_models=parsed_overrides,
         stage_callback=live_stage_callback,
     )
 
@@ -263,6 +320,11 @@ def handle_run_command(
     print(TermColor.c("======================================================================", TermColor.CYAN))
     if state.status == "completed":
         print(f"  {TermColor.c('🎉 FACTORY PIPELINE COMPLETED SUCCESSFULLY', TermColor.BOLD + TermColor.GREEN)}")
+    elif state.status == "paused_quota":
+        print(f"  {TermColor.c('⏸  PIPELINE PAUSED — GROQ DAILY TOKEN QUOTA REACHED', TermColor.BOLD + TermColor.YELLOW)}")
+        if state.stop_reason:
+            print(f"  Reason: {TermColor.c(state.stop_reason, TermColor.YELLOW)}")
+        print(f"  Resume later or switch model: python factory.py run --resume {target_run_id}")
     else:
         print(f"  {TermColor.c(f'❌ PIPELINE TERMINATED WITH STATUS: {state.status.upper()}', TermColor.BOLD + TermColor.RED)}")
         if state.stop_reason:
@@ -297,7 +359,17 @@ def main(args: list[str] | None = None) -> int:
     run_parser = subparsers.add_parser("run", help="Run the SDLC pipeline for a product idea")
     run_parser.add_argument("idea", nargs="?", default="", help="One-line product idea")
     run_parser.add_argument("--approve-stages", action="store_true", help="Pause for stage gate approvals")
-    run_parser.add_argument("--model", default=DEFAULT_MODEL, help=f"LLM model to use (default: {DEFAULT_MODEL})")
+    run_parser.add_argument("--model", default=None, help=f"Override model for all stages (default strong model: {DEFAULT_MODEL})")
+    run_parser.add_argument(
+        "--stage-models",
+        default=None,
+        help=f"Per-stage model overrides (e.g. 'requirements=openai/gpt-oss-120b,documentation=openai/gpt-oss-20b'; default routing: {STAGE_MODEL_ROUTING})",
+    )
+    run_parser.add_argument(
+        "--no-stage-routing",
+        action="store_true",
+        help="Disable default per-stage model routing and run every stage on --model",
+    )
     run_parser.add_argument("--max-tokens", type=int, default=500000, help="Maximum token budget (default: 500000)")
     run_parser.add_argument("--resume", default=None, metavar="RUN_ID", help="Resume an existing run from last completed stage")
     run_parser.add_argument("--run-id", default=None, help="Custom run ID")
@@ -336,6 +408,8 @@ def main(args: list[str] | None = None) -> int:
             resume=parsed.resume,
             interactive=parsed.interactive,
             base_dir=parsed.base_dir,
+            stage_models=parsed.stage_models,
+            use_stage_routing=False if parsed.no_stage_routing else None,
         )
     elif parsed.subcommand == "list":
         return handle_list_command(base_dir=parsed.base_dir)

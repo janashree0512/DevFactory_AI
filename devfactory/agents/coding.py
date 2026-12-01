@@ -318,11 +318,12 @@ class DeveloperAgent(BaseAgent):
                     project_dir=project_dir
                 )
 
+                overwrite_hint = " Set overwrite=True because this file already exists." if (project_dir / target_file).exists() else ""
                 file_task = (
                     f"Implement source module '{target_file}' according to the architecture.\n\n"
                     f"{file_ctx_str}\n\n"
                     f"Requirements:\n"
-                    f"1. DIRECT ACTION: On your very first turn, call 'create_file' with filename='{target_file}' and provide the full Python code. Do NOT list files or read files; all context and definitions are provided above.\n"
+                    f"1. DIRECT ACTION: On your very first turn, call 'create_file' with filename='{target_file}' and provide the full Python code.{overwrite_hint} Do NOT list files or read files; all context and definitions are provided above.\n"
                     f"2. Write clean, complete code with type annotations and docstrings. No placeholder 'pass'.\n"
                     f"3. Ensure the file compiles without syntax errors."
                 )
@@ -509,6 +510,16 @@ class DeveloperAgent(BaseAgent):
                     "disallowed_imports": disallowed_imports,
                 },
             )
+
+        # Auto-fix safe formatting/unused-import lint noise (e.g. W291 trailing space, F401)
+        src_target = project_dir / "src" if (project_dir / "src").exists() else project_dir
+        try:
+            fix_cmd = [sys.executable, "-m", "ruff", "check", "--fix", str(src_target)]
+            if target_ruff.exists():
+                fix_cmd.extend(["--config", str(target_ruff)])
+            subprocess.run(fix_cmd, capture_output=True, text=True, timeout=30)
+        except Exception:
+            pass
 
         # Gate G3 Evaluation
         g3: GateResult = evaluate_gate_g3(

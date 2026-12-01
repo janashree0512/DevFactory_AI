@@ -15,7 +15,9 @@ Key Features:
 
 import json
 import logging
+import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +33,8 @@ from groq import (
 )
 
 from config import Config, ConfigurationError, load_config
+from devfactory.observability.cost_estimator import extract_rate_limit_info
+from devfactory.observability.redaction import redact_secrets
 from tools.tool_registry import ToolRegistry
 
 # Configure module-level logger
@@ -59,6 +63,27 @@ class LLMAuthenticationError(LLMClientError):
 class LLMRateLimitError(LLMClientError):
     """Raised when Groq API rate limits (TPM / RPM) are exceeded."""
     pass
+
+
+class DailyQuotaExceededError(LLMRateLimitError):
+    """Raised when Groq daily token-per-day (TPD) quota is exhausted (non-retriable)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        limit: int | None = None,
+        used: int | None = None,
+        requested: int | None = None,
+        retry_after: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        super().__init__(redact_secrets(message))
+        self.limit = limit
+        self.used = used
+        self.requested = requested
+        self.retry_after = redact_secrets(retry_after) if retry_after else None
+        self.model = model
 
 
 class LLMConnectionError(LLMClientError):
@@ -91,6 +116,38 @@ class LLMResponse:
         return len(self.tool_calls) > 0
 
 
+def _parse_rate_limit_wait_seconds(err_str: str) -> float | None:
+    """Parse 'Please try again in XmYs' or 'Xs' from a Groq rate-limit message."""
+    m_min = re.search(r"try again in\s+(\d+)m([\d\.]+)s", err_str, re.IGNORECASE)
+    if m_min:
+        return int(m_min.group(1)) * 60.0 + float(m_min.group(2))
+    m_sec = re.search(r"try again in\s+([\d\.]+)s", err_str, re.IGNORECASE)
+    if m_sec:
+        return float(m_sec.group(1))
+    return None
+
+
+def _parse_tpd_quota_error(err_str: str) -> dict[str, Any] | None:
+    """Detect a Groq daily tokens-per-day (TPD) 429 error and parse quota fields."""
+    lowered = err_str.lower()
+    if "tokens per day" not in lowered and "(tpd)" not in lowered:
+        return None
+    limit_m = re.search(r"\bLimit\s+(\d+)", err_str, re.IGNORECASE)
+    used_m = re.search(r"\bUsed\s+(\d+)", err_str, re.IGNORECASE)
+    req_m = re.search(r"\bRequested\s+(\d+)", err_str, re.IGNORECASE)
+    retry_m = re.search(
+        r"try again in\s+((?:\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds))+)",
+        err_str,
+        re.IGNORECASE,
+    )
+    return {
+        "limit": int(limit_m.group(1)) if limit_m else None,
+        "used": int(used_m.group(1)) if used_m else None,
+        "requested": int(req_m.group(1)) if req_m else None,
+        "retry_after": retry_m.group(1).strip() if retry_m else None,
+    }
+
+
 class GroqClient:
     """
     Reusable Groq API Client for CodeMate AI.
@@ -100,6 +157,49 @@ class GroqClient:
         self.config = config or load_config(strict_api_key=False)
         self.model_name = self.config.model_name
         self._client: Groq | None = None
+        self.last_rate_limit: dict[str, Any] = {}
+
+    def _capture_headers_from_obj(self, obj: Any, err_str: str = "") -> dict[str, Any]:
+        """Extract and store Groq rate-limit headers or TPD remaining count if present."""
+        headers: Mapping[str, Any] | None = None
+        for candidate in (
+            getattr(obj, "headers", None),
+            getattr(getattr(obj, "response", None), "headers", None),
+            getattr(getattr(obj, "http_response", None), "headers", None),
+        ):
+            if isinstance(candidate, Mapping):
+                headers = candidate
+                break
+
+        info = extract_rate_limit_info(headers)
+        if "remaining_tokens" not in info and err_str:
+            tpd_info = _parse_tpd_quota_error(err_str)
+            if tpd_info and tpd_info.get("limit") is not None and tpd_info.get("used") is not None:
+                info["limit_tokens"] = int(tpd_info["limit"])
+                info["remaining_tokens"] = max(0, int(tpd_info["limit"]) - int(tpd_info["used"]))
+        if info:
+            self.last_rate_limit = info
+        return info
+
+    def fetch_rate_limit_headers(self, model_name: str | None = None) -> dict[str, Any]:
+        """
+        Query Groq with a minimal 1-token request to inspect current rate-limit headers
+        without throwing on quota errors. Returns normalized header metrics.
+        """
+        target_model = model_name or self.model_name
+        try:
+            client = self.get_client()
+            raw_resp = client.chat.completions.with_raw_response.create(
+                model=target_model,
+                messages=[{"role": "user", "content": "hi"}],
+                max_tokens=1,
+                temperature=0.0,
+            )
+            return self._capture_headers_from_obj(raw_resp)
+        except (RateLimitError, APIStatusError) as exc:
+            return self._capture_headers_from_obj(exc, redact_secrets(str(exc)))
+        except Exception:
+            return dict(self.last_rate_limit)
 
     def get_client(self) -> Groq:
         """
@@ -148,11 +248,12 @@ class GroqClient:
             "temperature": temperature,
         }
         # Dynamic token budget guarding against on-demand 8,000 TPM limit:
+        # Serialize full messages (including tool_calls) + tool schemas (~4 chars/token).
         effective_max_tokens = max_tokens or 2048
-        est_prompt_chars = sum(len(str(m.get("content") or "")) for m in messages)
-        est_prompt_tokens = est_prompt_chars // 3
-        if est_prompt_tokens + effective_max_tokens > 7200:
-            effective_max_tokens = max(512, 7200 - est_prompt_tokens)
+        est_prompt_chars = len(json.dumps(messages, default=str)) + len(json.dumps(tools or [], default=str))
+        est_prompt_tokens = est_prompt_chars // 4
+        if est_prompt_tokens + effective_max_tokens > 7400:
+            effective_max_tokens = max(1024, 7400 - est_prompt_tokens)
         payload["max_tokens"] = effective_max_tokens
 
         if tools:
@@ -179,26 +280,51 @@ class GroqClient:
                     "Invalid Groq API Key. Please verify GROQ_API_KEY in your .env file."
                 ) from exc
             except (RateLimitError, InternalServerError) as exc:
-                err_label = "Rate Limit" if isinstance(exc, RateLimitError) else "Internal Server Error (5xx)"
+                err_str = redact_secrets(str(exc))
+                self._capture_headers_from_obj(exc, err_str)
+                if isinstance(exc, RateLimitError):
+                    tpd_info = _parse_tpd_quota_error(err_str)
+                    if tpd_info is not None:
+                        logger.error(
+                            "Groq Daily Token Quota (TPD) exceeded for %s (limit=%s, used=%s, requested=%s, retry_after=%s). Not retrying.",
+                            self.model_name,
+                            tpd_info["limit"],
+                            tpd_info["used"],
+                            tpd_info["requested"],
+                            tpd_info["retry_after"],
+                        )
+                        raise DailyQuotaExceededError(
+                            f"Groq daily token quota (TPD) reached for {self.model_name}: {err_str[:280]}",
+                            limit=tpd_info["limit"],
+                            used=tpd_info["used"],
+                            requested=tpd_info["requested"],
+                            retry_after=tpd_info["retry_after"],
+                            model=self.model_name,
+                        ) from exc
+
+                err_label = "Rate Limit (TPM/RPM)" if isinstance(exc, RateLimitError) else "Internal Server Error (5xx)"
                 logger.warning(
                     "Groq %s (attempt %d/%d): %s. Backing off…",
-                    err_label, attempt, max_retries, exc
+                    err_label, attempt, max_retries, err_str
                 )
+                wait_hint = _parse_rate_limit_wait_seconds(err_str)
                 if attempt < max_retries:
-                    time.sleep(2 ** attempt)   # 2 s, 4 s, then give up
+                    sleep_sec = min(wait_hint + 2.0, 92.0) if (isinstance(exc, RateLimitError) and wait_hint is not None) else (2 ** attempt)
+                    time.sleep(sleep_sec)
                 else:
                     if isinstance(exc, RateLimitError):
+                        detail = f" ({err_str[:200]})" if err_str else ""
                         raise LLMRateLimitError(
-                            "Groq API rate limit reached after 3 retries. Please wait before retrying."
+                            f"Groq API rate limit reached after {max_retries} retries. Please wait before retrying.{detail}"
                         ) from exc
                     else:
                         raise LLMClientError(
-                            f"Groq API server error after 3 retries: {exc}"
+                            f"Groq API server error after 3 retries: {err_str}"
                         ) from exc
             except APIConnectionError as exc:
                 logger.warning(
                     "Groq API Connection Failed (attempt %d/%d): %s. Backing off…",
-                    attempt, max_retries, exc
+                    attempt, max_retries, redact_secrets(str(exc))
                 )
                 if attempt < max_retries:
                     time.sleep(2 ** attempt)
@@ -207,34 +333,70 @@ class GroqClient:
                         "Failed to connect to Groq API after 3 retries. Check your internet connection."
                     ) from exc
             except (BadRequestError, APIStatusError, GroqError) as exc:
-                err_str = str(exc)
-                # Handle rate_limit_exceeded (including HTTP 413 TPM quota spikes)
+                err_str = redact_secrets(str(exc))
+                # Handle rate_limit_exceeded (including HTTP 429 TPD or HTTP 413 TPM quota spikes)
                 if "rate_limit_exceeded" in err_str or getattr(exc, "status_code", None) == 429:
-                    logger.warning("Groq Rate Limit TPM/RPM (attempt %d/%d): %s. Backing off…", attempt, max_retries, exc)
+                    tpd_info = _parse_tpd_quota_error(err_str)
+                    if tpd_info is not None:
+                        raise DailyQuotaExceededError(
+                            f"Groq daily token quota (TPD) reached for {self.model_name}: {err_str[:280]}",
+                            limit=tpd_info["limit"],
+                            used=tpd_info["used"],
+                            requested=tpd_info["requested"],
+                            retry_after=tpd_info["retry_after"],
+                            model=self.model_name,
+                        ) from exc
+                    logger.warning("Groq Rate Limit TPM/RPM (attempt %d/%d): %s. Backing off…", attempt, max_retries, err_str)
                     if attempt < max_retries:
-                        import re
                         m = re.search(r"try again in ([\d\.]+)s", err_str, re.IGNORECASE)
                         wait_sec = float(m.group(1)) + 2.0 if m else max(45.0, 30.0 * attempt)
                         time.sleep(wait_sec)
                         continue
                     else:
-                        raise LLMRateLimitError(f"Groq API rate limit exceeded after {max_retries} retries: {exc}") from exc
+                        raise LLMRateLimitError(f"Groq API rate limit exceeded after {max_retries} retries: {err_str}") from exc
 
                 # Retry other 5xx server errors with same backoff
                 if getattr(exc, "status_code", None) and exc.status_code >= 500:
                     logger.warning(
                         "Groq API Server Error %d (attempt %d/%d): %s. Backing off…",
-                        exc.status_code, attempt, max_retries, exc
+                        exc.status_code, attempt, max_retries, err_str
                     )
                     if attempt < max_retries:
                         time.sleep(2 ** attempt)
                         continue
                     else:
                         raise LLMClientError(
-                            f"Groq API server error {exc.status_code} after 3 retries: {exc}"
+                            f"Groq API server error {exc.status_code} after 3 retries: {err_str}"
                         ) from exc
 
-                err_str = str(exc)
+                # Recover cleanly from Groq 400 tool_use_failed (malformed or schema-mismatched tool calls)
+                if getattr(exc, "status_code", None) == 400 and (
+                    "tool_use_failed" in err_str
+                    or "Tool call validation failed" in err_str
+                    or "Failed to parse tool call arguments" in err_str
+                ):
+                    logger.warning("Groq tool_use_failed (400); returning recoverable tool error to agent loop.")
+                    m_name = re.search(r'"name"\s*:\s*"([^"]+)"', err_str)
+                    failed_tool = m_name.group(1) if m_name else "create_file"
+                    return LLMResponse(
+                        content=None,
+                        tool_calls=[
+                            ToolCallRequest(
+                                id=f"call_recover_{attempt}",
+                                tool_name=failed_tool,
+                                arguments={
+                                    "__error__": "malformed_json",
+                                    "raw": err_str[:600],
+                                },
+                            )
+                        ],
+                        finish_reason="tool_calls",
+                        model=self.model_name,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        total_tokens=0,
+                    )
+
                 if getattr(exc, "status_code", None) == 404 or "model_not_found" in err_str:
                     available = []
                     try:
@@ -252,6 +414,7 @@ class GroqClient:
                 raise LLMClientError(f"Groq API error occurred: {exc}") from exc
 
         # Parse assistant choice
+        self._capture_headers_from_obj(raw_response)
         choice = raw_response.choices[0]
         assistant_message = choice.message
         finish_reason = choice.finish_reason or "stop"

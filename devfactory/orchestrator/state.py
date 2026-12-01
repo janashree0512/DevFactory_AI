@@ -39,11 +39,52 @@ def _merge_tool_counts(dst: dict[str, int], src: dict[str, int] | None) -> None:
         dst[name] = dst.get(name, 0) + int(count)
 
 
+_STAGE_ARTIFACT_FILES: dict[str, tuple[str, ...]] = {
+    "requirements": ("artifacts/requirements.md", "artifacts/requirements.json"),
+    "design": ("artifacts/design.md", "artifacts/manifest.json"),
+    "development": ("project/requirements.txt",),
+    "testing": ("artifacts/test_report.json",),
+    "debugging": ("artifacts/test_report.json", "artifacts/disputes.json"),
+    "review": ("artifacts/review.json", "artifacts/review.md"),
+    "documentation": ("project/README.md",),
+}
+
+_STAGE_ARTIFACT_DIRS: dict[str, tuple[str, ...]] = {
+    "development": ("project/src",),
+    "testing": ("project/tests",),
+    "debugging": ("project/src",),
+    "documentation": ("project/docs",),
+}
+
+
+def collect_stage_artifact_paths(run_dir: Path, stage_name: str) -> list[str]:
+    """Return existing relative artifact/output paths produced for a stage."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for rel in _STAGE_ARTIFACT_FILES.get(stage_name, ()):
+        if (run_dir / rel).is_file() and rel not in seen:
+            seen.add(rel)
+            found.append(rel)
+    for dir_rel in _STAGE_ARTIFACT_DIRS.get(stage_name, ()):
+        target_dir = run_dir / dir_rel
+        if target_dir.is_dir():
+            for child in sorted(target_dir.rglob("*")):
+                if not child.is_file():
+                    continue
+                if any(part in {".venv", "venv", "__pycache__", ".pytest_cache"} for part in child.parts):
+                    continue
+                rel = str(child.relative_to(run_dir)).replace("\\", "/")
+                if rel not in seen:
+                    seen.add(rel)
+                    found.append(rel)
+    return found
+
+
 @dataclass
 class StageState:
     """State tracking for a single pipeline stage."""
     name: str
-    status: str = "pending"  # "pending", "in_progress", "completed", "failed", "skipped"
+    status: str = "pending"  # "pending", "in_progress", "completed", "failed", "skipped", "paused_quota"
     attempts: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -59,6 +100,9 @@ class StageState:
     error: str | None = None
     agent_invoked: bool = False
     reused: bool = False
+    model: str = ""
+    artifact_status: str = "none"  # "none", "draft", "passed"
+    draft_artifacts: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -79,6 +123,9 @@ class StageState:
             "error": self.error,
             "agent_invoked": self.agent_invoked,
             "reused": self.reused,
+            "model": self.model,
+            "artifact_status": self.artifact_status,
+            "draft_artifacts": list(self.draft_artifacts),
         }
 
     @classmethod
@@ -101,6 +148,9 @@ class StageState:
             error=data.get("error"),
             agent_invoked=bool(data.get("agent_invoked", False)),
             reused=bool(data.get("reused", False)),
+            model=str(data.get("model", "") or ""),
+            artifact_status=str(data.get("artifact_status", "none") or "none"),
+            draft_artifacts=list(data.get("draft_artifacts", []) or []),
         )
 
 
@@ -109,7 +159,7 @@ class PipelineState:
     """Global execution state for a factory run."""
     run_id: str
     idea: str
-    status: str = "in_progress"  # "in_progress", "completed", "failed", "stopped_budget", "stopped_approval"
+    status: str = "in_progress"  # "in_progress", "completed", "failed", "stopped_budget", "stopped_approval", "paused_quota"
     current_stage: str = "requirements"
     stages: dict[str, StageState] = field(default_factory=dict)
     total_prompt_tokens: int = 0
@@ -122,6 +172,7 @@ class PipelineState:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     stop_reason: str | None = None
+    model_routing: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         normalized: dict[str, StageState] = {}
@@ -159,6 +210,7 @@ class PipelineState:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "stop_reason": self.stop_reason,
+            "model_routing": dict(self.model_routing),
             "stages": {k: v.to_dict() for k, v in self.stages.items()}
         }
 
@@ -199,7 +251,8 @@ class PipelineState:
             total_duration=float(data.get("total_duration", 0.0)),
             created_at=float(data.get("created_at", time.time())),
             updated_at=float(data.get("updated_at", time.time())),
-            stop_reason=data.get("stop_reason")
+            stop_reason=data.get("stop_reason"),
+            model_routing=dict(data.get("model_routing", {}) or {}),
         )
 
     def save(self, store: ArtifactStore) -> Path:
@@ -223,13 +276,17 @@ class PipelineState:
                 return None
         return None
 
-    def mark_stage_start(self, stage_name: str) -> None:
+    def mark_stage_start(self, stage_name: str, model: str | None = None) -> None:
         """Record beginning of stage execution."""
         if stage_name not in self.stages:
             self.stages[stage_name] = StageState(name=stage_name)
         stg = self.stages[stage_name]
         stg.status = "in_progress"
         stg.attempts += 1
+        stg.artifact_status = "none"
+        stg.draft_artifacts = []
+        if model:
+            stg.model = model
         self.current_stage = stage_name
         self.updated_at = time.time()
 
@@ -279,6 +336,7 @@ class PipelineState:
         correction_attempts: int = 0,
         tool_calls: int = 0,
         tool_calls_by_tool: dict[str, int] | None = None,
+        model: str | None = None,
     ) -> None:
         """Record successful completion of a stage and its quality gate."""
         if stage_name not in self.stages:
@@ -299,6 +357,11 @@ class PipelineState:
         stg.error = None
         stg.agent_invoked = agent_invoked
         stg.reused = reused
+        if model:
+            stg.model = model
+        if gate_passed is True:
+            stg.artifact_status = "passed"
+            stg.draft_artifacts = []
 
         self.recompute_totals()
         self.updated_at = time.time()
@@ -365,6 +428,8 @@ class PipelineState:
         correction_attempts: int = 0,
         tool_calls: int = 0,
         tool_calls_by_tool: dict[str, int] | None = None,
+        model: str | None = None,
+        draft_artifacts: list[str] | None = None,
     ) -> None:
         """Record failure of a stage or its quality gate."""
         if stage_name not in self.stages:
@@ -385,11 +450,49 @@ class PipelineState:
         stg.gate_message = gate_message
         if agent_invoked is not None:
             stg.agent_invoked = agent_invoked
+        if model:
+            stg.model = model
+        if draft_artifacts is not None:
+            stg.draft_artifacts = list(draft_artifacts)
+            stg.artifact_status = "draft" if stg.draft_artifacts else "none"
 
         self.recompute_totals()
         self.current_stage = stage_name
         self.status = "failed"
         self.stop_reason = f"Stage '{stage_name}' failed: {error}"
+        self.updated_at = time.time()
+
+    def mark_stage_paused_quota(
+        self,
+        stage_name: str,
+        error: str,
+        agent_invoked: bool | None = None,
+        duration: float = 0.0,
+        model: str | None = None,
+        draft_artifacts: list[str] | None = None,
+    ) -> None:
+        """Record a recoverable pause due to Groq daily quota (TPD) exhaustion."""
+        if stage_name not in self.stages:
+            self.stages[stage_name] = StageState(name=stage_name)
+        stg = self.stages[stage_name]
+        stg.status = "paused_quota"
+        stg.error = error
+        if duration > 0.0:
+            stg.duration = round(stg.duration + duration, 4)
+        if stg.gate_passed is True:
+            stg.gate_passed = False
+        if agent_invoked is not None:
+            stg.agent_invoked = agent_invoked
+        if model:
+            stg.model = model
+        if draft_artifacts is not None:
+            stg.draft_artifacts = list(draft_artifacts)
+            stg.artifact_status = "draft" if stg.draft_artifacts else "none"
+
+        self.recompute_totals()
+        self.current_stage = stage_name
+        self.status = "paused_quota"
+        self.stop_reason = f"Stage '{stage_name}' paused (daily token quota): {error}"
         self.updated_at = time.time()
 
     def is_stage_completed(self, stage_name: str) -> bool:

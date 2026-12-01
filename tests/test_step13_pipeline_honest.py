@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.llm_client import DailyQuotaExceededError
 from devfactory.artifacts.models import AgentOutcome, ReviewFinding, ReviewReport, TestReport
 from devfactory.artifacts.store import ArtifactStore
 from devfactory.observability.events import EventLogger
@@ -1102,3 +1103,292 @@ class TestGateUnitCoverage:
             encoding="utf-8",
         )
         assert evaluate_gate_g6(tmp_path).passed is True
+
+    def test_daily_quota_pauses_pipeline_and_resumes_same_stage(self, tmp_path):
+        """TPD error marks pipeline paused_quota, keeps artifacts, creates no extra dirs, and --resume continues."""
+        base_dir = tmp_path / "runs"
+        run_id = "run_tpd_resume_test"
+        store = ArtifactStore(run_id=run_id, base_dir=base_dir)
+        el = EventLogger(run_id=run_id, base_dir=base_dir)
+
+        _write_valid_requirements(store)
+        _write_valid_manifest(store)
+        _write_valid_src(store)
+        _write_valid_tests_report(store, PASSING_TEST_REPORT)
+        _write_valid_review(store, VALID_REVIEW_REPORT)
+        _write_valid_docs(store)
+
+        callbacks: list[tuple[str, str]] = []
+        with (
+            patch("devfactory.orchestrator.pipeline.create_requirements_agent") as m_req,
+            patch("devfactory.orchestrator.pipeline.create_design_agent") as m_des,
+        ):
+            m_req.return_value.run.return_value = _make_outcome(tokens=120)
+            m_des.return_value.run.side_effect = DailyQuotaExceededError(
+                "Groq daily token quota (TPD) reached",
+                limit=200000,
+                used=199100,
+                requested=1500,
+                retry_after="5m25.728s",
+                model="openai/gpt-oss-120b",
+            )
+            p1 = FactoryPipeline(
+                config=PipelineConfig(
+                    idea="Build API",
+                    run_id=run_id,
+                    resume=False,
+                    reuse_existing=False,
+                    auto_fallback=False,
+                    stage_callback=lambda s, a, d: callbacks.append((s, a)),
+                ),
+                store=store,
+                event_logger=el,
+            )
+            state1 = p1.run()
+
+        assert state1.status == "paused_quota"
+        assert state1.stages["requirements"].status == "completed"
+        assert state1.stages["design"].status == "paused_quota"
+        assert state1.stages["design"].duration > 0.0
+        assert state1.total_duration > 0.0
+        assert m_des.return_value.run.call_count == 1  # No pipeline stage retries when auto_fallback=False
+        assert ("design", "paused_quota") in callbacks
+        assert (store.artifacts_dir / "requirements.json").exists()
+        assert len(list(base_dir.iterdir())) == 1
+
+        # Resume same run with another model from the paused stage (design)
+        with (
+            patch("devfactory.orchestrator.pipeline.create_requirements_agent") as m_req2,
+            patch("devfactory.orchestrator.pipeline.create_design_agent") as m_des2,
+            patch("devfactory.orchestrator.pipeline.create_developer_agent") as m_dev2,
+            patch("devfactory.orchestrator.pipeline.create_tester_agent") as m_tst2,
+            patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as m_rev2,
+            patch("devfactory.orchestrator.pipeline.create_documenter_agent") as m_doc2,
+            patch("devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")),
+        ):
+            m_des2.return_value.run.return_value = _make_outcome(tokens=150)
+            m_dev2.return_value.run.return_value = _make_outcome(tokens=200)
+            m_tst2.return_value.run.return_value = _make_outcome(
+                tokens=100, artifacts={"test_report": PASSING_TEST_REPORT}
+            )
+            m_rev2.return_value.run.return_value = _make_outcome(tokens=80)
+            m_doc2.return_value.run.return_value = _make_outcome(tokens=60)
+
+            p2 = FactoryPipeline(
+                config=PipelineConfig(
+                    idea="Build API",
+                    run_id=run_id,
+                    resume=True,
+                    reuse_existing=False,
+                    model_name="openai/gpt-oss-20b",
+                ),
+                store=ArtifactStore(run_id=run_id, base_dir=base_dir),
+                event_logger=EventLogger(run_id=run_id, base_dir=base_dir),
+            )
+            state2 = p2.run()
+
+        assert state2.status == "completed"
+        assert m_req2.return_value.run.call_count == 0
+        assert state2.stages["requirements"].reused is True
+        assert m_des2.return_value.run.call_count == 1
+        assert state2.stages["design"].status == "completed"
+        assert len(list(base_dir.iterdir())) == 1
+
+    def test_fallback_model_succeeds_and_records_models_and_events(self, tmp_path):
+        """When primary model hits TPD quota and auto_fallback=True, pipeline retries once with fallback model."""
+        base_dir = tmp_path / "runs"
+        run_id = "run_fallback_success_test"
+        store = ArtifactStore(run_id=run_id, base_dir=base_dir)
+        el = EventLogger(run_id=run_id, base_dir=base_dir)
+
+        _write_valid_requirements(store)
+        _write_valid_manifest(store)
+        _write_valid_src(store)
+        _write_valid_tests_report(store, PASSING_TEST_REPORT)
+        _write_valid_review(store, VALID_REVIEW_REPORT)
+        _write_valid_docs(store)
+
+        with (
+            patch("devfactory.orchestrator.pipeline.create_requirements_agent") as m_req,
+            patch("devfactory.orchestrator.pipeline.create_design_agent") as m_des,
+            patch("devfactory.orchestrator.pipeline.create_developer_agent") as m_dev,
+            patch("devfactory.orchestrator.pipeline.create_tester_agent") as m_tst,
+            patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as m_rev,
+            patch("devfactory.orchestrator.pipeline.create_documenter_agent") as m_doc,
+            patch("devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")),
+        ):
+            m_req.return_value.run.return_value = _make_outcome(tokens=120)
+            m_des.return_value.run.side_effect = [
+                DailyQuotaExceededError(
+                    "Groq daily token quota (TPD) reached",
+                    limit=200000,
+                    used=199800,
+                    requested=1200,
+                    retry_after="5m",
+                    model="openai/gpt-oss-120b",
+                ),
+                _make_outcome(tokens=150),
+            ]
+            m_dev.return_value.run.return_value = _make_outcome(tokens=200)
+            m_tst.return_value.run.return_value = _make_outcome(
+                tokens=100, artifacts={"test_report": PASSING_TEST_REPORT}
+            )
+            m_rev.return_value.run.return_value = _make_outcome(tokens=80)
+            m_doc.return_value.run.return_value = _make_outcome(tokens=60)
+
+            pipeline = FactoryPipeline(
+                config=PipelineConfig(
+                    idea="Build API",
+                    run_id=run_id,
+                    model_name="openai/gpt-oss-120b",
+                    auto_fallback=True,
+                    use_stage_routing=False,
+                ),
+                store=store,
+                event_logger=el,
+            )
+            final_state = pipeline.run()
+
+        assert final_state.status == "completed"
+        assert m_des.call_args_list[0].kwargs["model"] == "openai/gpt-oss-120b"
+        assert m_des.call_args_list[1].kwargs["model"] == "openai/gpt-oss-20b"
+        assert m_des.return_value.run.call_count == 2
+        assert final_state.stages["requirements"].model == "openai/gpt-oss-120b"
+        assert final_state.stages["design"].model == "openai/gpt-oss-20b"
+        assert final_state.stages["documentation"].model == "openai/gpt-oss-20b"
+
+        metrics_data = json.loads((store.run_dir / "metrics.json").read_text(encoding="utf-8"))
+        assert metrics_data["stages"]["requirements"]["model"] == "openai/gpt-oss-120b"
+        assert metrics_data["stages"]["design"]["model"] == "openai/gpt-oss-20b"
+
+        report_md = (store.run_dir / "RUN_REPORT.md").read_text(encoding="utf-8")
+        assert "openai/gpt-oss-120b" in report_md
+        assert "openai/gpt-oss-20b" in report_md
+
+        events = [
+            json.loads(line)
+            for line in (store.run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        fb_attempts = [e for e in events if e["event_type"] == "fallback_model_attempt"]
+        fb_results = [e for e in events if e["event_type"] == "fallback_model_result"]
+        assert len(fb_attempts) == 1
+        assert fb_attempts[0]["details"]["from_model"] == "openai/gpt-oss-120b"
+        assert fb_attempts[0]["details"]["to_model"] == "openai/gpt-oss-20b"
+        assert len(fb_results) == 1
+        assert fb_results[0]["details"]["success"] is True
+        assert fb_results[0]["details"]["to_model"] == "openai/gpt-oss-20b"
+
+    def test_fallback_also_hits_quota_records_duration_and_draft_artifacts(self, tmp_path):
+        """If fallback model also hits quota, stage pauses with real duration, fallback events, and draft artifacts."""
+        base_dir = tmp_path / "runs"
+        run_id = "run_fallback_both_quota"
+        store = ArtifactStore(run_id=run_id, base_dir=base_dir)
+        el = EventLogger(run_id=run_id, base_dir=base_dir)
+
+        _write_valid_requirements(store)
+
+        def _des_side_effect(*args, **kwargs):
+            # Simulate partial artifact written before TPD interrupts stage
+            store.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            (store.artifacts_dir / "design.md").write_text("# Draft Design", encoding="utf-8")
+            time.sleep(0.02)
+            raise DailyQuotaExceededError(
+                "Groq daily token quota (TPD) reached",
+                limit=200000,
+                used=199900,
+                requested=1500,
+                retry_after="5m",
+            )
+
+        with (
+            patch("devfactory.orchestrator.pipeline.create_requirements_agent") as m_req,
+            patch("devfactory.orchestrator.pipeline.create_design_agent") as m_des,
+        ):
+            m_req.return_value.run.return_value = _make_outcome(tokens=120, duration=0.5)
+            m_des.return_value.run.side_effect = _des_side_effect
+
+            pipeline = FactoryPipeline(
+                config=PipelineConfig(
+                    idea="Build API",
+                    run_id=run_id,
+                    model_name="openai/gpt-oss-120b",
+                    auto_fallback=True,
+                    use_stage_routing=False,
+                ),
+                store=store,
+                event_logger=el,
+            )
+            state = pipeline.run()
+
+        assert state.status == "paused_quota"
+        assert m_des.return_value.run.call_count == 2
+        des_stg = state.stages["design"]
+        assert des_stg.status == "paused_quota"
+        assert des_stg.duration >= 0.03
+        assert des_stg.model == "openai/gpt-oss-20b"
+        assert des_stg.artifact_status == "draft"
+        assert "artifacts/design.md" in des_stg.draft_artifacts
+        assert des_stg.gate_passed is not True
+
+        saved_state = json.loads((store.run_dir / "state.json").read_text(encoding="utf-8"))
+        assert saved_state["stages"]["design"]["artifact_status"] == "draft"
+        assert "artifacts/design.md" in saved_state["stages"]["design"]["draft_artifacts"]
+
+        metrics_data = json.loads((store.run_dir / "metrics.json").read_text(encoding="utf-8"))
+        assert metrics_data["stages"]["design"]["duration"] >= 0.03
+        assert metrics_data["total_duration"] > 0.5
+
+        report_md = (store.run_dir / "RUN_REPORT.md").read_text(encoding="utf-8")
+        assert "Draft (Not Passed)" in report_md
+        assert "| `G2` | Architecture Design & Manifest | `design` | Draft (Not Passed) |" in report_md
+
+        events = [
+            json.loads(line)
+            for line in (store.run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        fb_attempts = [e for e in events if e["event_type"] == "fallback_model_attempt"]
+        fb_results = [e for e in events if e["event_type"] == "fallback_model_result"]
+        assert len(fb_attempts) == 1
+        assert len(fb_results) == 1
+        assert fb_results[0]["details"]["success"] is False
+        assert fb_results[0]["details"]["status"] == "paused_quota"
+
+    def test_failed_stage_records_elapsed_duration_and_draft_artifacts(self, tmp_path):
+        """A stage failing gate or exception records non-zero duration and marks produced artifacts as draft."""
+        base_dir = tmp_path / "runs"
+        run_id = "run_failed_draft_duration"
+        store = ArtifactStore(run_id=run_id, base_dir=base_dir)
+        el = EventLogger(run_id=run_id, base_dir=base_dir)
+
+        def _req_fail(*args, **kwargs):
+            store.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            (store.artifacts_dir / "requirements.md").write_text("# Draft Reqs", encoding="utf-8")
+            time.sleep(0.02)
+            return _make_outcome(tokens=45, duration=0.0)
+
+        with patch("devfactory.orchestrator.pipeline.create_requirements_agent") as m_req:
+            m_req.return_value.run.side_effect = _req_fail
+            pipeline = FactoryPipeline(
+                config=PipelineConfig(
+                    idea="Build API",
+                    run_id=run_id,
+                    max_stage_retries=1,
+                ),
+                store=store,
+                event_logger=el,
+            )
+            state = pipeline.run()
+
+        assert state.status == "failed"
+        req_stg = state.stages["requirements"]
+        assert req_stg.duration >= 0.015
+        assert state.total_duration >= 0.015
+        assert req_stg.artifact_status == "draft"
+        assert "artifacts/requirements.md" in req_stg.draft_artifacts
+        assert req_stg.gate_passed is False
+
+        metrics_data = json.loads((store.run_dir / "metrics.json").read_text(encoding="utf-8"))
+        assert metrics_data["stages"]["requirements"]["duration"] >= 0.015
+        assert metrics_data["stages"]["requirements"]["artifact_status"] == "draft"

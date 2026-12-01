@@ -246,48 +246,116 @@ class TesterAgent(BaseAgent):
                     f"and ensure >= 80% coverage.\n"
                 )
 
-            test_gen_task = (
-                f"Author comprehensive pytest test suites for the project inside 'tests/'.\n\n"
-                f"Requirements Specification:\n{json.dumps(req_data, indent=2)[:16000]}\n\n"
-                f"Design Manifest:\n{json.dumps(man_data, indent=2)[:8000]}\n"
-                f"{feedback_block}\n"
-                f"CRITICAL REQUIREMENTS:\n"
-                f"1. You may write ONLY inside 'tests/' using 'create_file' or 'edit_file' (e.g. 'tests/test_api.py').\n"
-                f"2. For API projects, test endpoints end-to-end with FastAPI TestClient(app) imported from src.main.\n"
-                f"3. Name every test test_rXXX_<what> AND include [R-XXX] in its docstring.\n"
-                f"4. Write >= 1 test per acceptance criterion translating Given/When/Then literally, "
-                f"plus at least one negative test per requirement (401, 404, 422).\n"
-                f"5. Assert concrete behaviors/status codes/values — NEVER write vacuous assertions "
-                f"(isinstance-only, is-not-None-only, or missing assert).\n"
-                f"6. Immediately call 'create_file' or 'edit_file' with the test implementation."
+            # Compact requirements, manifest, and source API signatures so prompt fits under TPM caps
+            req_lines = []
+            for item in (req_data.get("requirements", []) + req_data.get("non_functional_requirements", [])):
+                rid = item.get("id", "")
+                rtitle = item.get("title", "")
+                ac = "; ".join(str(c) for c in item.get("acceptance_criteria", []))
+                req_lines.append(f"- {rid} ({rtitle}): {ac}")
+            req_summary = "\n".join(req_lines) if req_lines else json.dumps(req_data, indent=2)[:5000]
+
+            man_summary = json.dumps({
+                "files": man_data.get("files", []),
+                "endpoints": man_data.get("endpoints", []),
+                "data_models": man_data.get("data_models", []),
+            }, indent=2)[:4000]
+
+            src_dir = project_dir / "src"
+            src_sig_lines = []
+            src_bodies: dict[str, str] = {}
+            if src_dir.exists():
+                for pyf in sorted(src_dir.glob("*.py")):
+                    raw_src = pyf.read_text(encoding="utf-8", errors="replace")
+                    src_bodies[pyf.name] = raw_src
+                    lines = [
+                        ln.strip()
+                        for ln in raw_src.splitlines()
+                        if ln.startswith(("class ", "def ", "@app.", "@router."))
+                    ][:20]
+                    src_sig_lines.append(f"src/{pyf.name}: {', '.join(lines) if lines else '(module)'}")
+            src_summary = "\n".join(src_sig_lines)
+
+            manifest_test_files = [
+                str(f).replace("\\", "/")
+                for f in man_data.get("files", [])
+                if str(f).replace("\\", "/").startswith("tests/test_") and str(f).endswith(".py")
+            ]
+
+            def _slice_source_for_test(test_rel: str | None) -> str:
+                if not src_bodies:
+                    return ""
+                if test_rel:
+                    mod_stem = Path(test_rel).stem.removeprefix("test_") + ".py"
+                    if mod_stem in src_bodies:
+                        return f"Source File src/{mod_stem}:\n```python\n{src_bodies[mod_stem][:6500]}\n```\n"
+                parts = []
+                budget = 6500
+                for fname, body in src_bodies.items():
+                    if budget <= 300:
+                        break
+                    chunk = body[:min(2500, budget)]
+                    parts.append(f"Source File src/{fname}:\n```python\n{chunk}\n```")
+                    budget -= len(chunk)
+                return "\n".join(parts)
+
+            targets_to_generate: list[str | None] = (
+                manifest_test_files
+                if (len(manifest_test_files) > 1 and not g4_feedback and not repair_tests)
+                else [manifest_test_files[0] if len(manifest_test_files) == 1 and not g4_feedback else None]
             )
 
-            test_agent = DevFactoryCodeMateAgent(
-                system_prompt=system_prompt,
-                config=agent_config,
-                registry=scoped_registry,
-                llm_client=context.llm_client,
-                auto_approve=True
-            )
+            for target_test in targets_to_generate:
+                target_directive = (
+                    f"TARGET TEST FILE: '{target_test}'. On Iteration 1, IMMEDIATELY call 'create_file' with filename='{target_test}' and complete pytest code (overwrite=True if it exists). Do NOT call read_file or list_files — the source code is already below."
+                    if target_test
+                    else "Immediately call 'create_file' or 'edit_file' inside 'tests/' with the complete pytest implementation. Do NOT spend turns re-reading unchanged files."
+                )
+                sliced_code = _slice_source_for_test(target_test)
+                test_gen_task = (
+                    f"Author comprehensive pytest tests for the project inside 'tests/'.\n\n"
+                    f"Requirements & Acceptance Criteria:\n{req_summary[:5500]}\n\n"
+                    f"Design Summary:\n{man_summary}\n\n"
+                    f"Source API Signatures:\n{src_summary[:2500]}\n\n"
+                    f"{sliced_code}\n"
+                    f"{feedback_block}\n"
+                    f"CRITICAL REQUIREMENTS:\n"
+                    f"1. {target_directive}\n"
+                    f"2. Write ONLY inside 'tests/'. For API projects, test endpoints end-to-end with FastAPI TestClient(app) imported from src.main.\n"
+                    f"3. Name every test test_rXXX_<what> AND include [R-XXX] in its docstring.\n"
+                    f"4. Write >= 1 test per acceptance criterion translating Given/When/Then literally, "
+                    f"plus at least one negative test per requirement.\n"
+                    f"5. Assert concrete behaviors/status codes/values — NEVER write vacuous assertions "
+                    f"(isinstance-only, is-not-None-only, or missing assert)."
+                )
 
-            res = test_agent.run(test_gen_task, max_iterations=self.spec.max_iterations)
-            p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
-            c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))
-            t_tok = safe_metric_int(getattr(res, "total_tokens", 0))
-            if t_tok == 0 and (p_tok + c_tok) > 0:
-                t_tok = p_tok + c_tok
-            total_prompt_tokens += p_tok
-            total_completion_tokens += c_tok
-            total_tokens += t_tok
-            total_iterations += safe_metric_int(getattr(res, "iterations", 0))
-            tc, tools = collect_tool_calls_from_history(
-                getattr(res, "action_history", None),
-                event_logger=context.event_logger,
-                stage=context.stage,
-                agent_name=self.spec.name,
-            )
-            total_tool_calls += tc
-            merge_tool_counts(tool_calls_by_tool, tools)
+                test_agent = DevFactoryCodeMateAgent(
+                    system_prompt=system_prompt,
+                    config=agent_config,
+                    registry=scoped_registry,
+                    llm_client=context.llm_client,
+                    auto_approve=True
+                )
+
+                per_budget = 4 if (target_test and len(targets_to_generate) > 1) else self.spec.max_iterations
+                res = test_agent.run(test_gen_task, max_iterations=per_budget)
+                p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
+                c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))
+                t_tok = safe_metric_int(getattr(res, "total_tokens", 0))
+                if t_tok == 0 and (p_tok + c_tok) > 0:
+                    t_tok = p_tok + c_tok
+                total_prompt_tokens += p_tok
+                total_completion_tokens += c_tok
+                total_tokens += t_tok
+                total_iterations += safe_metric_int(getattr(res, "iterations", 0))
+                tc, tools = collect_tool_calls_from_history(
+                    getattr(res, "action_history", None),
+                    event_logger=context.event_logger,
+                    stage=context.stage,
+                    agent_name=self.spec.name,
+                )
+                total_tool_calls += tc
+                merge_tool_counts(tool_calls_by_tool, tools)
 
         # Execute tests with coverage
         test_res = run_tests(

@@ -485,17 +485,22 @@ def _validate_pytest_subargs(subargs: list[str], orig_subargs: list[str], worksp
                 return f"Security violation: Test target '{orig_arg}' escapes workspace boundary."
             i += 1
 
-    # AST-scan every .py file in pytest targets before running
+    # AST-scan every project .py file in pytest targets before running (skip .venv/caches)
+    skip_dirs = {".venv", "venv", "env", "__pycache__", ".pytest_cache", ".ruff_cache"}
     files_to_scan: list[Path] = []
     if target_paths:
         for t in target_paths:
             if t.is_file() and t.suffix == ".py":
                 files_to_scan.append(t)
             elif t.is_dir():
-                files_to_scan.extend(t.rglob("*.py"))
+                for pyf in t.rglob("*.py"):
+                    if not any(part in skip_dirs for part in pyf.relative_to(workspace_dir.resolve()).parts):
+                        files_to_scan.append(pyf)
     else:
         # Default target is the workspace directory
-        files_to_scan.extend(workspace_dir.rglob("*.py"))
+        for pyf in workspace_dir.rglob("*.py"):
+            if not any(part in skip_dirs for part in pyf.relative_to(workspace_dir.resolve()).parts):
+                files_to_scan.append(pyf)
 
     for py_file in files_to_scan:
         if py_file.exists() and py_file.is_file():

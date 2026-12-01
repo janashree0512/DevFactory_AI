@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from agent.agent import AgentResult, CodeMateAgent
-from agent.llm_client import GroqClient
+from agent.llm_client import DailyQuotaExceededError, GroqClient
 from config import DEFAULT_MODEL, Config, load_config
 from devfactory.artifacts.models import AgentOutcome
 from devfactory.artifacts.store import ArtifactStore
@@ -321,6 +321,17 @@ class BaseAgent:
         # Primary execution pass
         try:
             result: AgentResult = agent.run(context.task, max_iterations=self.spec.max_iterations)
+        except DailyQuotaExceededError as exc:
+            elapsed_dur = max(0.0001, round(time.perf_counter() - start_time, 4))
+            exc._partial_metrics = {  # type: ignore[attr-defined]
+                "prompt_tokens": safe_metric_int(getattr(agent.state, "total_prompt_tokens", 0)) if agent.state else 0,
+                "completion_tokens": safe_metric_int(getattr(agent.state, "total_completion_tokens", 0)) if agent.state else 0,
+                "tokens": safe_metric_int(getattr(agent.state, "total_tokens", 0)) if agent.state else 0,
+                "iterations": safe_metric_int(getattr(agent.state, "current_iteration", 0)) if agent.state else 0,
+                "duration": elapsed_dur,
+                "agent_invoked": True,
+            }
+            raise
         except Exception:
             # If agent created the expected artifact file before the exception (e.g. rate limit on final summary), recover gracefully
             recovered = False

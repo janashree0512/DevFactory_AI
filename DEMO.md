@@ -69,18 +69,18 @@ Artifacts produced in `runs/run_build_a_library_manageme_1796060079/artifacts/`:
 
 During the live run `runs/run_build_a_library_manageme_1796060079`, the Developer stage generated `src/models.py` and `src/database.py` (consuming `26,867` tokens over `239.85s` and `10` iterations) before hitting Groq's on-demand `8,000` tokens-per-minute (TPM) limit (`Limit 8000, Requested 8130`), demonstrating honest rate-limit failure handling and checkpoint persistence in `state.json` (`52,958` total tokens, `425.72s`).
 
-In the saved completed reference run `runs/run_library_api/`, all 8 modules in `project/src/` compiled cleanly and passed Ruff (`Gate G3 passed: All 8 file(s) compiled successfully and ruff check passed.`).
+In the saved **offline / deterministic demo run** `runs/run_library_api/` (`agent_invoked: no`, `0` tokens — no live LLM calls), all 8 modules in `project/src/` compiled cleanly and passed Ruff (`Gate G3 passed: All 8 file(s) compiled successfully and ruff check passed.`).
 
 ---
 
-### [04:00 – 06:00] Saved Completed Run Report, Traceability & Benchmark Results
+### [04:00 – 06:00] Offline Demo Run Report, Traceability & Benchmark Results
 
-**Action**: Inspect the saved completed run report from CLI:
+**Action**: Inspect the saved offline demo run report (`runs/run_library_api` — deterministic, no LLM calls, `0` tokens):
 ```bash
 python factory.py report run_library_api
 ```
 
-**Actual Saved Output (`runs/run_library_api/RUN_REPORT.md`):**
+**Actual Saved Output (`runs/run_library_api/RUN_REPORT.md` — Offline Demo Run):**
 ```text
 # DevFactory AI - Run Report: `run_library_api`
 
@@ -103,7 +103,7 @@ Test Execution & Coverage Summary:
 - Traceability Matrix (R-001..R-010): 6 PASSED (R-001..R-004, R-006..R-007), 4 UNTESTED (R-005, R-008..R-010 keyword mismatch)
 ```
 
-> **Note on Honest Reporting**: `run_library_api` was recorded before per-stage LLM token tracking was introduced, so `RUN_REPORT.md` and `state.json` honestly report `0` tokens and `Invoked: no` rather than fabricating token numbers, and flag the 4 keyword-mismatched requirements (`R-005`, `R-008`, `R-009`, `R-010`) as `UNTESTED`. Meanwhile, `benchmarks/eval_results.json` records a completed System B (`DevFactory`) benchmark on `Library Management REST API` at `99,735` tokens in `59.0s` (`13/13` tests, `71.0%` coverage, `100.0%` requirements covered, `11` debug cycles).
+> **Note on Honest Reporting**: `run_library_api` is an offline/deterministic demo run (`agent_invoked: no`, `0` tokens, no LLM calls), so `RUN_REPORT.md`, `state.json`, and the Streamlit dashboard explicitly label it as an offline demo rather than fabricating token counts, and flag the 4 keyword-mismatched requirements (`R-005`, `R-008`, `R-009`, `R-010`) as `UNTESTED`. Meanwhile, `benchmarks/eval_results.json` records a completed System B (`DevFactory`) benchmark on `Library Management REST API` at `99,735` tokens in `59.0s` (`13/13` tests, `71.0%` coverage, `100.0%` requirements covered, `11` debug cycles).
 
 ---
 
@@ -115,7 +115,7 @@ streamlit run devfactory/ui/app.py
 ```
 
 **Speaker Points while displaying the browser:**
-1. **Run History Selector**: Select any saved run from `runs/` (such as `run_build_a_library_manageme_1796060079` or `run_library_api`) in the sidebar.
+1. **Run History Selector**: By default, the dashboard selects the newest run with real LLM token usage (`> 0`). You can also pick any saved run from `runs/`, including `run_build_a_library_manageme_1796060079` or the offline demo `run_library_api` (which displays an `Offline demo run (no LLM calls)` badge).
 2. **Pipeline View**: Inspect the 7 stage cards, honest status badges (`COMPLETED`, `FAILED`, `DETERMINISTIC`, `REUSED`, `SKIPPED`), token counters, and duration meters.
 3. **Live Run Banner**: Highlight the header banner showing the active model (`openai/gpt-oss-120b`) and live execution mode.
 4. **Approval Controls**: When a run is paused at a human approval gate (`status: stopped_approval`), the dashboard renders **Approve Gate** and **Reject Gate** action buttons alongside the artifact preview.

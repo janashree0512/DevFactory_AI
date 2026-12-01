@@ -58,6 +58,9 @@ class StageMetrics:
     attempts: int = 1
     agent_invoked: bool = False
     reused: bool = False
+    model: str = ""
+    artifact_status: str = "none"
+    draft_artifacts: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -83,6 +86,9 @@ class StageMetrics:
             attempts=int(data.get("attempts", 1)),
             agent_invoked=bool(data.get("agent_invoked", False)),
             reused=bool(data.get("reused", False)),
+            model=str(data.get("model", "") or ""),
+            artifact_status=str(data.get("artifact_status", "none") or "none"),
+            draft_artifacts=list(data.get("draft_artifacts", []) or []),
         )
 
 
@@ -91,6 +97,7 @@ class AgentMetrics:
     """Metrics accumulated for a specific agent across stages."""
     agent: str
     stages: list[str] = field(default_factory=list)
+    models: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
@@ -118,6 +125,7 @@ class RunMetrics:
     total_iterations: int = 0
     total_correction_attempts: int = 0
     total_tool_calls: int = 0
+    model_routing: dict[str, str] = field(default_factory=dict)
     stages: dict[str, StageMetrics] = field(default_factory=dict)
     agents: dict[str, AgentMetrics] = field(default_factory=dict)
 
@@ -133,6 +141,7 @@ class RunMetrics:
             "total_iterations": self.total_iterations,
             "total_correction_attempts": self.total_correction_attempts,
             "total_tool_calls": self.total_tool_calls,
+            "model_routing": dict(self.model_routing),
             "stages": {k: v.to_dict() for k, v in self.stages.items()},
             "agents": {k: v.to_dict() for k, v in self.agents.items()},
         }
@@ -274,6 +283,7 @@ def collect_run_metrics(
     # 2. Reconcile with state.json (single source of truth when present)
     run_idea = ""
     run_status = "unknown"
+    run_model_routing: dict[str, str] = {}
     has_state_file = False
 
     if state_file.exists():
@@ -283,6 +293,8 @@ def collect_run_metrics(
             has_state_file = True
             run_idea = state_data.get("idea", "")
             run_status = state_data.get("status", "unknown")
+            if isinstance(state_data.get("model_routing"), dict):
+                run_model_routing = {str(k): str(v) for k, v in state_data["model_routing"].items()}
 
             state_stages = state_data.get("stages", {})
             for stg_key in STAGES:
@@ -304,11 +316,16 @@ def collect_run_metrics(
                 sm.error = sdata.get("error") or sm.error
                 sm.agent_invoked = bool(sdata.get("agent_invoked", False))
                 sm.reused = bool(sdata.get("reused", False))
+                sm.model = str(sdata.get("model", "") or "")
+                sm.artifact_status = str(sdata.get("artifact_status", "none") or "none")
+                sm.draft_artifacts = list(sdata.get("draft_artifacts", []) or [])
 
                 # Stage totals from state.json (single source of truth)
                 sm.total_tokens = int(sdata.get("tokens", 0))
                 sm.iterations = int(sdata.get("iterations", 0))
                 sm.duration = round(float(sdata.get("duration", 0.0)), 4)
+                if sm.duration <= 0.0 and acc["duration"] > 0.0:
+                    sm.duration = round(acc["duration"], 4)
 
                 sm.prompt_tokens = int(sdata["prompt_tokens"]) if "prompt_tokens" in sdata else acc["prompt_tokens"]
                 sm.completion_tokens = int(sdata["completion_tokens"]) if "completion_tokens" in sdata else acc["completion_tokens"]
@@ -349,7 +366,7 @@ def collect_run_metrics(
             or sm.tool_calls > 0
             or sm.correction_attempts > 0
             or sm.duration > 0.0
-            or sm.status in {"completed", "failed"}
+            or sm.status in {"completed", "failed", "paused_quota"}
             or acc["seen"]
         ):
             ag_name = sm.agent or STAGE_AGENT_MAP.get(stg_key, "agent")
@@ -358,6 +375,8 @@ def collect_run_metrics(
             am = agents[ag_name]
             if stg_key not in am.stages:
                 am.stages.append(stg_key)
+            if sm.model and sm.model not in am.models:
+                am.models.append(sm.model)
             am.prompt_tokens += sm.prompt_tokens
             am.completion_tokens += sm.completion_tokens
             am.total_tokens += sm.total_tokens
@@ -389,6 +408,7 @@ def collect_run_metrics(
         total_iterations=total_iters,
         total_correction_attempts=total_corrections,
         total_tool_calls=total_tools,
+        model_routing=run_model_routing,
         stages=stages,
         agents=agents,
     )
