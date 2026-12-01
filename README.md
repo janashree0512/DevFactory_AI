@@ -44,9 +44,9 @@
 │  │  LLM ↔ Tools ↔ Obs  │ │   │  Architect                           │
 │  │  Max N iterations    │ │   │      ↓  [Gate G2: manifest valid]    │
 │  └──────────────────────┘ │   │  Developer                           │
-│                           │   │      ↓  [Gate G3: compile + ruff]   │
+│                           │   │      ↓  [Gate G3: compile+ruff+venv] │
 │  ┌──────────────────────┐ │   │  Tester                              │
-│  │  Groq LLM Client     │ │   │      ↓  [Gate G4: tests ≥70% cov]   │
+│  │  Groq LLM Client     │ │   │      ↓  [Gate G4: tests ≥80% cov]   │
 │  │  (llm_client.py)     │ │   │  Debugger ──┐ (max 3 cycles)        │
 │  │  Retry 429 & 5xx     │ │   │      ↑──────┘                       │
 │  └──────────────────────┘ │   │  Reviewer                            │
@@ -114,20 +114,39 @@ streamlit run devfactory/ui/app.py
 
 ## Example Run
 
-```
+### 1. Live Pipeline Execution (`runs/run_build_a_library_manageme_1796060079`)
+
+Observed live Groq execution (`openai/gpt-oss-120b`) recorded in `runs/run_build_a_library_manageme_1796060079/state.json`:
+
+```text
 $ python factory.py run "Build a library management REST API for books, patrons, and loans"
 
-[Stage 1/7] Requirements Analyst ...  PASSED  (R-001..R-005, 5 acceptance criteria)
-[Stage 2/7] Architect            ...  PASSED  (8 files, 3 endpoints, 2 models)
-[Stage 3/7] Developer            ...  PASSED  (ruff OK, all 8 files compile)
-[Stage 4/7] Tester               ...  PASSED  (13 tests, 71% coverage)
-[Stage 5/7] Debugger             ...  SKIPPED (0 failures)
-[Stage 6/7] Reviewer             ...  PASSED  (0 critical, 2 minor findings)
-[Stage 7/7] Documenter           ...  PASSED  (README.md + docs/ARCHITECTURE.md)
+  ✓ [1/7] Requirements (RequirementsAgent)    ... PASSED (G1, 12,546 tokens, 46.78s)
+  ✓ [2/7] Architecture & Design (DesignAgent) ... PASSED (G2, 13,545 tokens, 139.08s)
+  ✗ [3/7] Development (DeveloperAgent)        ... FAILED (26,867 tokens, 239.85s)
 
-✅ Pipeline completed in 59s  |  99,735 tokens  |  Run ID: run_library_api
-   Report: runs/run_library_api/RUN_REPORT.md
+Run ID: run_build_a_library_manageme_1796060079 | Status: FAILED
+Total Duration: 425.72s | Total Tokens: 52,958 (36,607 prompt + 16,351 completion) | Iterations: 17
+Stop Reason: Groq 413 TPM rate limit (Limit 8,000, Requested 8,130); --resume failed because .env had placeholder GROQ_API_KEY
 ```
+
+### 2. Saved Completed Run (`runs/run_library_api`) & Benchmark Record (`benchmarks/eval_results.json`)
+
+The completed reference run in `runs/run_library_api/RUN_REPORT.md` (created prior to per-stage token logging, so `state.json` honestly records `0` tokens / `0.30s` / `agent_invoked: no`) contains:
+
+```text
+Run ID: run_library_api | Idea: Build a library management REST API | Status: COMPLETED
+Requirements: R-001..R-015 (15 requirements) | Gate G1: PASSED
+Design:       8 modules, 16 manifest files, 11 endpoints, 4 data models | Gate G2: PASSED
+Development:  8 src/ files compile + ruff clean | Gate G3: PASSED
+Testing:      13/13 passed in 3.45s, 71.0% coverage (under prior 70.0% threshold) | Gate G4: PASSED
+Debugging:    SKIPPED (0 defects)
+Review:       0 critical, 0 major, 0 minor findings | Gate G5: PASSED
+Documentation: README.md + docs/ARCHITECTURE.md | Gate G6: PASSED
+Traceability: 6 PASSED, 4 UNTESTED (R-005, R-008, R-009, R-010 keyword/test-name mismatches)
+```
+
+In `benchmarks/eval_results.json`, the recorded `Library Management REST API` run for System B (`DevFactory`) completed in `59.0s` with `99,735` tokens, `13/13` tests passing, `71.0%` coverage, `100.0%` requirements covered, and `11` debug cycles.
 
 ---
 
@@ -151,9 +170,9 @@ $ python factory.py run "Build a library management REST API for books, patrons,
 |:-----|:------|:----------|:-----------|
 | **G1** | Requirements | Unique requirement IDs, ≥1 acceptance criterion each | Retry analyst (max 2) |
 | **G2** | Design | All file paths in `src/` or `tests/`, every R-xxx mapped | Retry architect (max 2) |
-| **G3** | Development | All `.py` files compile (`py_compile`), `ruff` clean | Developer patches and retries |
-| **G4** | Testing | All tests pass, line coverage ≥ 70% | Enter Debugger loop (max 3 cycles) |
-| **G5** | Review | Zero critical security findings | Send criticals back to Developer, re-run Tester |
+| **G3** | Development | All `.py` files compile (`py_compile`), `ruff` clean, venv requirements install, app import + route contract check | Developer patches and retries |
+| **G4** | Testing | All tests pass, line coverage ≥ 80%, non-vacuous tests, every requirement ID covered, manifest test files exist | Tester retry once, then Debugger loop (max 3 cycles) |
+| **G5** | Review | Zero critical security findings (static + LLM review) | Send criticals back to Developer, re-run Tester |
 | **G6** | Documentation | `README.md` and `docs/` exist with setup/usage/tests sections | Retry documenter |
 
 ---
@@ -178,12 +197,12 @@ $ python factory.py run "Build a library management REST API for books, patrons,
 
 ## Limitations (Honest)
 
-1. **Groq free-tier rate limits** — The `openai/gpt-oss-120b` model has a 200,000 tokens-per-day limit on the on-demand tier. Complex factory runs (~100k tokens) can exhaust the daily quota; the harness backs off and checkpoints progress.
+1. **Groq free-tier rate limits** — On-demand Groq limits on `openai/gpt-oss-120b` include an `8,000` tokens-per-minute (TPM) cap (observed in `runs/run_build_a_library_manageme_1796060079`, which failed in `development` at `52,958` tokens / `425.72s` requesting `8,130` TPM) as well as daily rate-limit retries (recorded in `benchmarks/eval_results.json` after the `99,735`-token benchmark run). The harness backs off and checkpoints progress via `--resume`.
 2. **No persistent state across process restarts** — The agent's conversation history lives in memory; a crash loses the context. DevFactory partially mitigates this with `--resume` and `state.json`.
 3. **AST scan is best-effort** — The scanner catches common dangerous patterns but is not a formal security verifier. Code that dynamically imports modules or uses obfuscated strings is not caught.
 4. **Model may hallucinate** — The agent uses the model's own judgment to plan and generate code. Quality gates catch failures, but there is no formal correctness proof.
 5. **Single-model dependency** — Both systems depend on `openai/gpt-oss-120b` on Groq. The model family and provider are configurable via `--model`, but no fallback provider is implemented.
-6. **Coverage gate is a floor, not a ceiling** — G4 requires ≥ 70% line coverage but does not validate test quality or mutation coverage.
+6. **Coverage gate is a floor, not a ceiling** — G4 requires ≥ 80% line coverage plus non-vacuous per-requirement assertions, but does not validate mutation coverage.
 
 ---
 
@@ -193,10 +212,10 @@ Full results in [docs/EVALUATION.md](docs/EVALUATION.md).
 
 | Idea | Complexity | System A (CodeMate) | System B (DevFactory) |
 |:-----|:-----------|:--------------------|:----------------------|
-| Expense Tracker CLI | low | ❌ Groq tool-call JSON parse error | ❌ Rate-limited (TPD exhausted) |
-| Library Management REST API | high | ❌ Rate-limited (TPD exhausted after prior runs) | ✅ 13/13 tests, 71% cov, 100% reqs |
+| Expense Tracker CLI | low | ❌ Failed (`21.6s`, `0` tokens) — Groq tool-call JSON parse error | ❌ Failed (`16.0s`, `0` tokens) — Rate-limited in `requirements` |
+| Library Management REST API | high | ❌ Failed (`14.5s`, `0` tokens) — Rate-limited after 3 retries | ✅ Passed (`59.0s`, `99,735` tokens, `13/13` tests, `71.0%` cov, `100.0%` reqs) |
 
-> **Why only two rows?** The evaluation was run against the Groq on-demand free tier (200k TPD). After the Library API runs consumed the daily quota, remaining benchmarks hit the rate limit. All failures are reported honestly with real error messages — no results are fabricated. Run with `python benchmarks/evaluate.py --resume` after the quota resets (UTC midnight) to complete remaining benchmarks.
+> **Why only two ideas?** The evaluation in `benchmarks/eval_results.json` ran against the Groq on-demand tier. After the `Library Management REST API` run consumed `99,735` tokens, subsequent runs hit Groq rate limits. All failures are reported honestly with real error messages — no results are fabricated. Run with `python benchmarks/evaluate.py --resume` after rate limits reset to complete remaining benchmarks.
 
 ---
 
@@ -254,7 +273,7 @@ CodeMate_AI/
 │       ├── ADR-004-quality-gates.md
 │       ├── ADR-005-human-approval.md
 │       └── ADR-006-vendored-core.md
-├── tests/                        # Full test suite (241 tests, 1 skipped)
+├── tests/                        # Full test suite (301 passed, 1 skipped)
 ├── runs/                         # Git-ignored agent run outputs
 ├── workspace/                    # Git-ignored agent workspace
 ├── app.py                        # Streamlit UI (Project 1)

@@ -56,7 +56,7 @@ class TestDeveloperAgent:
         manifest = {
             "modules": ["models", "db", "main"],
             "files": ["src/models.py", "src/db.py", "src/main.py"],
-            "endpoints": ["GET /items"],
+            "endpoints": [],
             "data_models": ["Item(id: int, name: str)"],
             "requirement_map": {
                 "R-001": ["src/models.py", "src/db.py", "src/main.py"]

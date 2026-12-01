@@ -1,3 +1,4 @@
+
 """
 factory.py - DevFactory AI Command-Line Interface
 =================================================
@@ -20,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from config import DEFAULT_MODEL
+from config import DEFAULT_MODEL, PLACEHOLDER_KEY, load_config
 from devfactory.artifacts.store import ArtifactStore
 from devfactory.observability.metrics import collect_run_metrics, save_run_metrics
 from devfactory.observability.report import generate_run_report
@@ -201,11 +202,17 @@ def handle_run_command(
     print(f" {TermColor.c('Model:', TermColor.BOLD)}        {model}")
     print(f" {TermColor.c('Token Budget:', TermColor.BOLD)} {max_tokens:,}")
     print(f" {TermColor.c('Approvals:', TermColor.BOLD)}   {'Enabled (--approve-stages)' if approve_stages else 'Disabled (Autonomous)'}")
+    print(f" {TermColor.c('Reuse Existing:', TermColor.BOLD)} Disabled (fresh generation)")
     print(f" {TermColor.c('Mode:', TermColor.BOLD)}        {TermColor.c('LIVE AGENT RUN (no mock mode)', TermColor.GREEN)}")
     print(TermColor.c("----------------------------------------------------------------------", TermColor.CYAN))
     print()
 
     store = ArtifactStore(run_id=target_run_id, base_dir=runs_root)
+    app_cfg = load_config(strict_api_key=False)
+    live_llm = None
+    if app_cfg.groq_api_key and app_cfg.groq_api_key != PLACEHOLDER_KEY:
+        from agent.llm_client import GroqClient
+        live_llm = GroqClient(app_cfg)
 
     # Live progress reporter callback
     def live_stage_callback(stage_name: str, event_action: str, details: dict[str, Any]):
@@ -244,11 +251,12 @@ def handle_run_command(
         approve_stages=approve_stages,
         interactive=interactive,
         global_max_tokens=max_tokens,
+        reuse_existing=False,
         model_name=model,
         stage_callback=live_stage_callback,
     )
 
-    pipeline = FactoryPipeline(config=config, store=store)
+    pipeline = FactoryPipeline(config=config, store=store, app_config=app_cfg, llm_client=live_llm)
     state = pipeline.run()
 
     print()

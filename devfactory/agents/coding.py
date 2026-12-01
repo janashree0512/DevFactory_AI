@@ -5,6 +5,7 @@ Developer Agent: implements project source files file-by-file in dependency orde
 from manifest.json and design.md under least-privilege boundaries (writable: src/ only).
 """
 
+import ast
 import json
 import py_compile
 import shutil
@@ -17,10 +18,19 @@ from typing import Any, Union
 
 from agent.agent import AgentResult
 from config import DEFAULT_MODEL, load_config
-from devfactory.agents.base import AgentContext, AgentSpec, BaseAgent, DevFactoryCodeMateAgent
+from devfactory.agents.base import (
+    AgentContext,
+    AgentSpec,
+    BaseAgent,
+    DevFactoryCodeMateAgent,
+    collect_tool_calls_from_history,
+    compute_honest_duration,
+    merge_tool_counts,
+    safe_metric_int,
+)
 from devfactory.artifacts.models import AgentOutcome
 from devfactory.artifacts.store import ArtifactStore
-from devfactory.orchestrator.gates import GateResult, evaluate_gate_g3
+from devfactory.orchestrator.gates import GateResult, evaluate_gate_g3, write_requirements_txt
 
 
 class DeveloperAgent(BaseAgent):
@@ -93,23 +103,38 @@ class DeveloperAgent(BaseAgent):
             context_lines.append(f"Data Models Defined in Architecture: {'; '.join(data_models[:6])}")
 
         endpoints = manifest.get("endpoints", [])
-        relevant_endpoints = [ep for ep in endpoints if stem in ep.lower() or "api" in ep.lower()]
-        if relevant_endpoints:
-            context_lines.append(f"Relevant Endpoints: {'; '.join(relevant_endpoints[:5])}")
+        stem_lower = stem.lower()
+        is_entrypoint = stem_lower in {"main", "app", "api"}
+        if endpoints:
+            if is_entrypoint:
+                context_lines.append(f"All Endpoints in Manifest: {'; '.join(endpoints)}")
+            else:
+                # Match endpoints by module stem (ignoring generic router prefixes like routers_)
+                noun = stem_lower.replace("routers_", "").replace("router_", "")
+                relevant_endpoints = [
+                    ep for ep in endpoints
+                    if stem_lower in ep.lower() or (noun and noun in ep.lower())
+                ]
+                shown = relevant_endpoints if relevant_endpoints else endpoints
+                context_lines.append(f"Relevant Endpoints: {'; '.join(shown[:10])}")
 
-        # Summary of previous files to facilitate clean imports
+        # Summary of ALL previous files so later modules / main.py never miss earlier routers/models
         if implemented_files:
             prior_summary = []
-            for prev in implemented_files[-3:]:
+            router_modules = []
+            for prev in implemented_files:
                 p_path = project_dir / prev
                 if p_path.exists():
                     p_content = p_path.read_text(encoding="utf-8", errors="replace")
-                    # Extract class and def headers
                     headers = [
                         line.strip()
                         for line in p_content.splitlines()
-                        if line.startswith("class ") or line.startswith("def ")
-                    ][:4]
+                        if line.startswith("class ")
+                        or line.startswith("def ")
+                        or "APIRouter(" in line
+                    ][:8]
+                    if "APIRouter(" in p_content:
+                        router_modules.append(prev)
                     if headers:
                         prior_summary.append(f"{prev} defines: {', '.join(headers)}")
                     else:
@@ -117,12 +142,17 @@ class DeveloperAgent(BaseAgent):
             if prior_summary:
                 context_lines.append("Prerequisite Modules Implemented:")
                 context_lines.extend([f"- {s}" for s in prior_summary])
+            if is_entrypoint and router_modules:
+                context_lines.append(
+                    f"CRITICAL FOR {target_file}: You MUST include ALL of these router modules via app.include_router(...): {router_modules}"
+                )
 
         return "\n".join(context_lines)
 
     def _verify_file(self, target_file: str, project_dir: Path) -> tuple[bool, str | None]:
         """
-        Compile (py_compile) and run a quick import check on the newly implemented file.
+        Compile (py_compile), disallow forbidden imports (jose/python-jose),
+        and run a quick import check on the newly implemented file.
         """
         full_path = project_dir / target_file
         if not full_path.exists():
@@ -133,6 +163,20 @@ class DeveloperAgent(BaseAgent):
             py_compile.compile(str(full_path), doraise=True)
         except (py_compile.PyCompileError, SyntaxError) as exc:
             return False, f"py_compile SyntaxError: {exc}"
+
+        # 1b. Reject disallowed python-jose imports immediately during per-file verification
+        try:
+            tree = ast.parse(full_path.read_text(encoding="utf-8", errors="replace"), filename=str(full_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.split(".")[0].lower() == "jose":
+                            return False, "Disallowed import 'jose' (python-jose). Use PyJWT ('import jwt') instead."
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    if node.module.split(".")[0].lower() == "jose":
+                        return False, "Disallowed import 'from jose ...' (python-jose). Use PyJWT ('import jwt') instead."
+        except SyntaxError:
+            pass
 
         # 2. Quick import check
         stem = full_path.stem
@@ -224,9 +268,13 @@ class DeveloperAgent(BaseAgent):
         scoped_registry = self.build_scoped_registry(agent_config)
         system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
         total_tokens = 0
         total_iterations = 0
         total_corrections = 0
+        total_tool_calls = 0
+        tool_calls_by_tool: dict[str, int] = {}
         per_file_metrics: dict[str, Any] = {}
         implemented_files: list[str] = []
         start_time = time.perf_counter()
@@ -244,110 +292,231 @@ class DeveloperAgent(BaseAgent):
         # `factory.py run` starts in a new directory with reuse_existing=False.
         reuse_existing = context.state.get("reuse_existing", False)
 
-        for target_file in ordered_files:
-            if reuse_existing and (project_dir / target_file).exists():
-                is_ok, _ = self._verify_file(target_file, project_dir)
-                if is_ok:
-                    implemented_files.append(target_file)
-                    per_file_metrics[target_file] = {
-                        "iterations": 0,
-                        "tokens": 0,
-                        "verified": True,
-                        "status": "reused",
-                    }
-                    continue
+        try:
+            for target_file in ordered_files:
+                if reuse_existing and (project_dir / target_file).exists():
+                    is_ok, _ = self._verify_file(target_file, project_dir)
+                    if is_ok:
+                        implemented_files.append(target_file)
+                        per_file_metrics[target_file] = {
+                            "iterations": 0,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                            "tokens": 0,
+                            "tool_calls": 0,
+                            "duration": 0.0,
+                            "verified": True,
+                            "status": "reused",
+                        }
+                        continue
 
-            file_ctx_str = self._extract_file_context(
-                target_file=target_file,
-                manifest=manifest,
-                design_md=design_md,
-                implemented_files=implemented_files,
-                project_dir=project_dir
-            )
-
-            file_task = (
-                f"Implement source module '{target_file}' according to the architecture.\n\n"
-                f"{file_ctx_str}\n\n"
-                f"Requirements:\n"
-                f"1. DIRECT ACTION: On your very first turn, call 'create_file' with filename='{target_file}' and provide the full Python code. Do NOT list files or read files; all context and definitions are provided above.\n"
-                f"2. Write clean, complete code with type annotations and docstrings. No placeholder 'pass'.\n"
-                f"3. Ensure the file compiles without syntax errors."
-            )
-
-            file_agent = DevFactoryCodeMateAgent(
-                system_prompt=system_prompt,
-                config=agent_config,
-                registry=scoped_registry,
-                llm_client=context.llm_client,
-                auto_approve=True
-            )
-
-            if context.event_logger:
-                context.event_logger.log(
-                    stage=context.stage,
-                    agent=self.spec.name,
-                    event_type="file_start",
-                    details={"file": target_file}
+                file_ctx_str = self._extract_file_context(
+                    target_file=target_file,
+                    manifest=manifest,
+                    design_md=design_md,
+                    implemented_files=implemented_files,
+                    project_dir=project_dir
                 )
 
-            # Primary implementation turn
-            res: AgentResult = file_agent.run(file_task, max_iterations=6)
-            f_tokens = res.total_tokens
-            f_iters = res.iterations
-            f_corrections = 0
+                file_task = (
+                    f"Implement source module '{target_file}' according to the architecture.\n\n"
+                    f"{file_ctx_str}\n\n"
+                    f"Requirements:\n"
+                    f"1. DIRECT ACTION: On your very first turn, call 'create_file' with filename='{target_file}' and provide the full Python code. Do NOT list files or read files; all context and definitions are provided above.\n"
+                    f"2. Write clean, complete code with type annotations and docstrings. No placeholder 'pass'.\n"
+                    f"3. Ensure the file compiles without syntax errors."
+                )
 
-            # Verification: py_compile & import check
-            is_ok, verify_err = self._verify_file(target_file, project_dir)
+                file_agent = DevFactoryCodeMateAgent(
+                    system_prompt=system_prompt,
+                    config=agent_config,
+                    registry=scoped_registry,
+                    llm_client=context.llm_client,
+                    auto_approve=True
+                )
 
-            # If failed, attempt repair turn
-            if not is_ok:
-                f_corrections += 1
-                total_corrections += 1
                 if context.event_logger:
                     context.event_logger.log(
                         stage=context.stage,
                         agent=self.spec.name,
-                        event_type="compile_failure",
-                        details={"file": target_file, "error": verify_err}
+                        event_type="file_start",
+                        details={"file": target_file}
                     )
 
-                fix_prompt = (
-                    f"Verification failed for '{target_file}':\n"
-                    f"{verify_err}\n\n"
-                    f"DIRECT ACTION: Immediately overwrite '{target_file}' using 'create_file' with the complete, corrected Python code so that it compiles and imports cleanly. Do NOT call list_files."
+                f_start = time.perf_counter()
+                f_prompt_tokens = 0
+                f_completion_tokens = 0
+                f_tokens = 0
+                f_iters = 0
+                f_tool_calls = 0
+
+                try:
+                    # Primary implementation turn
+                    res: AgentResult = file_agent.run(file_task, max_iterations=6)
+                except Exception as file_exc:
+                    if file_agent.state is not None:
+                        st_p = safe_metric_int(getattr(file_agent.state, "total_prompt_tokens", 0))
+                        st_c = safe_metric_int(getattr(file_agent.state, "total_completion_tokens", 0))
+                        st_t = safe_metric_int(getattr(file_agent.state, "total_tokens", 0))
+                        if st_t == 0 and (st_p + st_c) > 0:
+                            st_t = st_p + st_c
+                        st_it = safe_metric_int(getattr(file_agent.state, "current_iteration", 0))
+                        st_tc = safe_metric_int(getattr(file_agent.state, "tool_calls", 0))
+                        st_by_tool = dict(getattr(file_agent.state, "tool_calls_by_tool", {}) or {})
+                        total_prompt_tokens += st_p
+                        total_completion_tokens += st_c
+                        total_tokens += st_t
+                        total_iterations += st_it
+                        total_tool_calls += st_tc
+                        merge_tool_counts(tool_calls_by_tool, st_by_tool)
+                    raise file_exc
+
+                p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
+                c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))
+                t_tok = safe_metric_int(getattr(res, "total_tokens", 0))
+                if t_tok == 0 and (p_tok + c_tok) > 0:
+                    t_tok = p_tok + c_tok
+                f_prompt_tokens += p_tok
+                f_completion_tokens += c_tok
+                f_tokens += t_tok
+                f_iters += safe_metric_int(getattr(res, "iterations", 0))
+                tc1, tools1 = collect_tool_calls_from_history(
+                    getattr(res, "action_history", None),
+                    event_logger=context.event_logger,
+                    stage=context.stage,
+                    agent_name=self.spec.name,
                 )
-                fix_res = file_agent.run(fix_prompt, max_iterations=4)
-                f_tokens += fix_res.total_tokens
-                f_iters += fix_res.iterations
+                f_tool_calls += tc1
+                merge_tool_counts(tool_calls_by_tool, tools1)
+
+                # Verification: py_compile & import check
                 is_ok, verify_err = self._verify_file(target_file, project_dir)
 
-            total_tokens += f_tokens
-            total_iterations += f_iters
-            implemented_files.append(target_file)
-            per_file_metrics[target_file] = {
-                "iterations": f_iters,
-                "tokens": f_tokens,
-                "verified": is_ok,
-                "error": verify_err
-            }
+                # If failed, attempt repair turn
+                if not is_ok:
+                    total_corrections += 1
+                    if context.event_logger:
+                        context.event_logger.log(
+                            stage=context.stage,
+                            agent=self.spec.name,
+                            event_type="compile_failure",
+                            details={"file": target_file, "error": verify_err}
+                        )
 
+                    fix_prompt = (
+                        f"Verification failed for '{target_file}':\n"
+                        f"{verify_err}\n\n"
+                        f"DIRECT ACTION: Immediately overwrite '{target_file}' using 'create_file' with the complete, corrected Python code so that it compiles and imports cleanly. Do NOT call list_files."
+                    )
+                    fix_res = file_agent.run(fix_prompt, max_iterations=4)
+                    fp_tok = safe_metric_int(getattr(fix_res, "total_prompt_tokens", 0))
+                    fc_tok = safe_metric_int(getattr(fix_res, "total_completion_tokens", 0))
+                    ft_tok = safe_metric_int(getattr(fix_res, "total_tokens", 0))
+                    if ft_tok == 0 and (fp_tok + fc_tok) > 0:
+                        ft_tok = fp_tok + fc_tok
+                    f_prompt_tokens += fp_tok
+                    f_completion_tokens += fc_tok
+                    f_tokens += ft_tok
+                    f_iters += safe_metric_int(getattr(fix_res, "iterations", 0))
+                    tc2, tools2 = collect_tool_calls_from_history(
+                        getattr(fix_res, "action_history", None),
+                        event_logger=context.event_logger,
+                        stage=context.stage,
+                        agent_name=self.spec.name,
+                    )
+                    f_tool_calls += tc2
+                    merge_tool_counts(tool_calls_by_tool, tools2)
+                    is_ok, verify_err = self._verify_file(target_file, project_dir)
+
+                f_duration = compute_honest_duration(f_start, f_tokens)
+                total_prompt_tokens += f_prompt_tokens
+                total_completion_tokens += f_completion_tokens
+                total_tokens += f_tokens
+                total_iterations += f_iters
+                total_tool_calls += f_tool_calls
+                implemented_files.append(target_file)
+                per_file_metrics[target_file] = {
+                    "iterations": f_iters,
+                    "prompt_tokens": f_prompt_tokens,
+                    "completion_tokens": f_completion_tokens,
+                    "tokens": f_tokens,
+                    "tool_calls": f_tool_calls,
+                    "duration": f_duration,
+                    "verified": is_ok,
+                    "error": verify_err
+                }
+
+                if context.event_logger:
+                    context.event_logger.log(
+                        stage=context.stage,
+                        agent=self.spec.name,
+                        event_type="file_finish",
+                        details={
+                            "file": target_file,
+                            "verified": is_ok,
+                            "iterations": f_iters,
+                            "prompt_tokens": f_prompt_tokens,
+                            "completion_tokens": f_completion_tokens,
+                            "tokens": f_tokens,
+                            "tool_calls": f_tool_calls,
+                            "duration": f_duration,
+                            "error": verify_err
+                        }
+                    )
+        except Exception as exc:
+            partial_duration = compute_honest_duration(start_time, total_tokens)
+            exc._partial_metrics = {  # type: ignore[attr-defined]
+                "prompt_tokens": total_prompt_tokens,
+                "completion_tokens": total_completion_tokens,
+                "tokens": total_tokens,
+                "iterations": total_iterations,
+                "correction_attempts": total_corrections,
+                "tool_calls": total_tool_calls,
+                "tool_calls_by_tool": dict(tool_calls_by_tool),
+                "duration": partial_duration,
+                "agent_invoked": True,
+            }
             if context.event_logger:
                 context.event_logger.log(
                     stage=context.stage,
                     agent=self.spec.name,
-                    event_type="file_finish",
+                    event_type="developer_finish",
                     details={
-                        "file": target_file,
-                        "verified": is_ok,
-                        "iterations": f_iters,
-                        "tokens": f_tokens,
-                        "error": verify_err
+                        "success": False,
+                        "prompt_tokens": total_prompt_tokens,
+                        "completion_tokens": total_completion_tokens,
+                        "tokens": total_tokens,
+                        "iterations": total_iterations,
+                        "correction_attempts": total_corrections,
+                        "tool_calls": total_tool_calls,
+                        "tool_calls_by_tool": dict(tool_calls_by_tool),
+                        "duration": partial_duration,
+                        "error": str(exc),
                     }
                 )
+            raise
+
+        # Deterministically generate project/requirements.txt from actual imports used
+        req_path, req_packages, disallowed_imports = write_requirements_txt(project_dir)
+        if context.event_logger:
+            context.event_logger.log(
+                stage=context.stage,
+                agent=self.spec.name,
+                event_type="requirements_generated",
+                details={
+                    "requirements_file": str(req_path),
+                    "packages": req_packages,
+                    "disallowed_imports": disallowed_imports,
+                },
+            )
 
         # Gate G3 Evaluation
-        g3: GateResult = evaluate_gate_g3(project_dir, config_file=target_ruff)
-        elapsed = time.perf_counter() - start_time
+        g3: GateResult = evaluate_gate_g3(
+            project_dir,
+            config_file=target_ruff,
+            manifest_path=manifest_path,
+        )
+        duration = compute_honest_duration(start_time, total_tokens)
 
         overall_success = g3.passed and all(m.get("verified", False) for m in per_file_metrics.values())
 
@@ -358,17 +527,41 @@ class DeveloperAgent(BaseAgent):
                 event_type="gate_g3_evaluation",
                 details=g3.to_dict()
             )
+            context.event_logger.log(
+                stage=context.stage,
+                agent=self.spec.name,
+                event_type="developer_finish",
+                details={
+                    "success": overall_success,
+                    "prompt_tokens": total_prompt_tokens,
+                    "completion_tokens": total_completion_tokens,
+                    "tokens": total_tokens,
+                    "iterations": total_iterations,
+                    "correction_attempts": total_corrections,
+                    "tool_calls": total_tool_calls,
+                    "tool_calls_by_tool": dict(tool_calls_by_tool),
+                    "duration": duration,
+                    "error": g3.message if not g3.passed else None,
+                }
+            )
 
         return AgentOutcome(
             success=overall_success,
             artifacts={
                 "files": implemented_files,
+                "requirements_file": str(req_path),
+                "requirements": req_packages,
+                "disallowed_imports": disallowed_imports,
                 "gate_g3": g3.to_dict()
             },
             tokens=total_tokens,
+            prompt_tokens=total_prompt_tokens,
+            completion_tokens=total_completion_tokens,
             iterations=total_iterations,
             correction_attempts=total_corrections,
-            duration=round(elapsed, 4),
+            tool_calls=total_tool_calls,
+            tool_calls_by_tool=dict(tool_calls_by_tool),
+            duration=duration,
             error=g3.message if not g3.passed else None,
             per_file_metrics=per_file_metrics
         )

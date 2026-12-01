@@ -1,8 +1,8 @@
-# DevFactory AI — Capstone Live Demonstration Script (DEMO.md)
+# DevFactory AI — Capstone Live Demonstration Script (`DEMO.md`)
 
 > **Estimated Duration**: 6 to 8 minutes  
 > **Target Audience**: Examiners, Technical Evaluators, Capstone Committee  
-> **Demonstration Objective**: Demonstrate the autonomous multi-agent SDLC assembly line from initial idea input, through human approval gates, autonomous development, automated tester-debugger repair loop, strict quality gates, full traceability matrix, automated report generation, and interactive Streamlit dashboard.
+> **Demonstration Objective**: Demonstrate the autonomous multi-agent SDLC assembly line from initial idea input, through human approval gates, autonomous development, strict quality gates (G1–G6), full requirement traceability, automated report generation (`RUN_REPORT.md`), and the interactive Streamlit dashboard.
 
 ---
 
@@ -13,7 +13,7 @@
    python -m ruff check .
    python -m pytest tests -q
    ```
-2. Verify `.env` contains a valid `GROQ_API_KEY=gsk_...` (or test with cached completed runs).
+2. Verify `.env` contains a valid `GROQ_API_KEY=gsk_...` (or inspect saved runs in `runs/`).
 
 ---
 
@@ -29,161 +29,85 @@
 
 ### [01:00 – 02:30] Stage 1 & 2: Requirements, Architect & Human Approval Gates
 
-**Action**: Launch the factory with human approval gates enabled:
+**Action**: Launch the factory (with optional `--approve-stages` for human review after Requirements and Design):
 ```bash
 python factory.py run "Build a library management REST API for books, patrons, and loans" --approve-stages
 ```
 
-**Expected Console Output:**
+**Observed Live Stage 1 & 2 Progression** (backed by `runs/run_build_a_library_manageme_1796060079/`):
 ```text
 ======================================================================
  DevFactory AI - Multi-Agent Software Factory Execution
 ======================================================================
- Run ID:      run_library_api
- Model:       openai/gpt-oss-120b
- Approvals:   ENABLED (Human-in-the-loop)
- Idea:        Build a library management REST API for books, patrons, and loans
-======================================================================
+ Run ID:      run_build_a_library_manageme_1796060079
+ Product Idea: Build a library management REST API for books, patrons, and loans
+ Model:        openai/gpt-oss-120b
+ Token Budget: 500,000
+----------------------------------------------------------------------
 
-[STAGE 1/7] Requirements Analyst...
-  -> Analyzing idea and extracting functional requirements...
-  -> Artifact generated: runs/run_library_api/requirements.json
-  -> Artifact generated: runs/run_library_api/requirements.md
-  [Gate G1] PASSED: All 5 requirements have unique IDs and acceptance criteria.
-
-======================================================================
- [HUMAN APPROVAL GATE: REQUIREMENTS]
- Artifact: runs/run_library_api/requirements.md
- Requirements:
-   [R-001] Book Inventory Management (Priority: HIGH)
-   [R-002] Patron Registration & Profile (Priority: HIGH)
-   [R-003] Book Checkout & Loan Creation (Priority: CRITICAL)
-   [R-004] Book Return & Availability Update (Priority: CRITICAL)
-   [R-005] Overdue Loan Detection & Tracking (Priority: MEDIUM)
-======================================================================
-Approve requirements and proceed? (approve / edit <section> / reject):
+  ⏳ [1/7] Requirements (RequirementsAgent) ... RUNNING
+  ✓ [1/7] Requirements (RequirementsAgent) ... PASSED (G1, 12,546 tokens, 46.78s) — Gate G1 passed: Requirements specification is valid.
 ```
 
-**Speaker Action**: Type `approve` and press Enter.
+Artifacts produced in `runs/run_build_a_library_manageme_1796060079/artifacts/`:
+- `requirements.md` and `requirements.json` (`R-001` Add Book, `R-002` Register Patron, `R-003` Checkout Book, `R-004` Return Book, `R-005` Search Books, `R-006` Performance, `R-007` Security).
+- When `--approve-stages` is enabled, the CLI prompts the user (`approve` / `edit <note>` / `reject`) before entering Stage 2.
 
-**Expected Console Output:**
 ```text
-[✓] Requirements stage approved by user.
-
-[STAGE 2/7] Software Architect...
-  -> Drafting system architecture and module dependency graph...
-  -> Artifact generated: runs/run_library_api/design.md
-  -> Artifact generated: runs/run_library_api/manifest.json
-  [Gate G2] PASSED: Manifest valid. All files inside src/ or tests/. All requirements mapped.
-
-======================================================================
- [HUMAN APPROVAL GATE: DESIGN]
- Artifact: runs/run_library_api/design.md
- File Plan:
-   - src/models.py
-   - src/database.py
-   - src/routes.py
-======================================================================
-Approve architecture design and proceed to code generation? (approve / edit / reject):
+  ⏳ [2/7] Architecture & Design (DesignAgent) ... RUNNING
+  ✓ [2/7] Architecture & Design (DesignAgent) ... PASSED (G2, 13,545 tokens, 139.08s) — Gate G2 passed: Design manifest is valid.
 ```
 
-**Speaker Action**: Type `approve` and press Enter.
+`manifest.json` defines 7 modules (`models`, `database`, `auth`, `books`, `patrons`, `loans`, `main`), 12 files (`src/` and `tests/`), 10 REST endpoints, and 3 Pydantic models (`Book`, `Patron`, `Loan`).
 
 ---
 
-### [02:30 – 04:00] Stage 3 & 4: File-by-File Development & Quality Gate G3
+### [02:30 – 04:00] Stage 3: File-by-File Development & Quality Gate G3
 
 **Speaker:**
-> *"Notice that instead of dumping the whole repo into a single massive LLM prompt, our Developer Agent receives only the sliced dependencies for each individual file. Furthermore, the Developer is jailed to write only inside `src/`."*
+> *"Notice that instead of dumping the whole repo into a single massive LLM prompt, our Developer Agent implements files in dependency order with sliced context. Furthermore, the Developer is jailed to write only inside `src/`."*
 
-**Expected Console Output:**
-```text
-[STAGE 3/7] Developer Agent (File-by-File Dependency Order)...
-  -> Implementing [1/3]: src/models.py
-     py_compile: OK | Quick import: OK
-  -> Implementing [2/3]: src/database.py
-     py_compile: OK | Quick import: OK
-  -> Implementing [3/3]: src/routes.py
-     py_compile: OK | Quick import: OK
-  [Gate G3] Evaluating compilation and ruff linting...
-  [Gate G3] PASSED: All 3 source files compile cleanly and pass ruff.
-```
+During the live run `runs/run_build_a_library_manageme_1796060079`, the Developer stage generated `src/models.py` and `src/database.py` (consuming `26,867` tokens over `239.85s` and `10` iterations) before hitting Groq's on-demand `8,000` tokens-per-minute (TPM) limit (`Limit 8000, Requested 8130`), demonstrating honest rate-limit failure handling and checkpoint persistence in `state.json` (`52,958` total tokens, `425.72s`).
+
+In the saved completed reference run `runs/run_library_api/`, all 8 modules in `project/src/` compiled cleanly and passed Ruff (`Gate G3 passed: All 8 file(s) compiled successfully and ruff check passed.`).
 
 ---
 
-### [04:00 – 05:30] Stage 5: Tester, Failing Test & Debugger Feedback Loop
+### [04:00 – 06:00] Saved Completed Run Report, Traceability & Benchmark Results
 
-**Speaker:**
-> *"Now the Tester agent takes over. Under our least-privilege security model, the Tester can write ONLY to `tests/`. It cannot modify `src/`. Conversely, the Debugger can patch ONLY `src/` and cannot alter test assertions.*
->
-> *Let us observe how the Debugger diagnoses and repairs an initial status code assertion failure autonomously."*
-
-**Expected Console Output:**
-```text
-[STAGE 4/7] Tester Agent (Traceability & Coverage)...
-  -> Authoring pytest test suite mapped to requirements...
-  -> Generated 13 test cases in tests/test_api.py
-  -> Running pytest with pytest-cov...
-  [Test Run 1] 12 passed, 1 failed (test_r004_return_unavailable_book: expected 400 Bad Request, got 500)
-  Coverage: 64.5% (Threshold: >= 70.0%)
-  [Gate G4] FAILED: 1 failing test and coverage below 70%. Entering Debugger loop (Cycle 1/3)...
-
-[STAGE 5/7] Debugger Agent (Autonomous Repair Loop)...
-  -> Diagnosing failure with diagnostics.py:
-     Error: Unhandled KeyError in routes.py line 42 when book is already returned.
-  -> Debugger applying patch to src/routes.py with edit_file...
-  -> Re-running pytest suite...
-  [Test Run 2] 13 passed, 0 failed.
-  Line Coverage: 71.0% (Meets >= 70.0% requirement)
-  [Gate G4] PASSED: 13/13 tests passing, 71.0% coverage achieved.
-```
-
----
-
-### [05:30 – 06:30] Stage 6 & 7: Code Review, Documentation, Traceability & Report
-
-**Speaker:**
-> *"With all tests green, Stage 6 runs our Code Reviewer for static security risks, hardcoded secrets, and missing docstrings. Stage 7 writes comprehensive user and developer documentation.*
->
-> *Now, let's examine the generated run report and full requirement traceability matrix."*
-
-**Action**: Display run report from CLI:
+**Action**: Inspect the saved completed run report from CLI:
 ```bash
 python factory.py report run_library_api
 ```
 
-**Expected Console Output:**
+**Actual Saved Output (`runs/run_library_api/RUN_REPORT.md`):**
 ```text
-======================================================================
- DevFactory AI — Run Report Summary
-======================================================================
- Run ID:          run_library_api
- Total Duration:  59.0s
- Total Tokens:    99,735
- Status:          COMPLETED (All 6 Quality Gates Passed)
+# DevFactory AI - Run Report: `run_library_api`
 
- STAGES SUMMARY:
-   1. Requirements:   PASSED (G1 OK, 5 requirements)
-   2. Design:         PASSED (G2 OK, 3 modules)
-   3. Development:    PASSED (G3 OK, py_compile + ruff clean)
-   4. Testing:        PASSED (G4 OK, 13/13 tests passed, 71.0% cov)
-   5. Debugging:      PASSED (1 cycle, 0 unresolved failures)
-   6. Review:         PASSED (G5 OK, 0 critical findings)
-   7. Documentation:  PASSED (G6 OK, README.md + ARCHITECTURE.md)
+**Product Idea**: Build a library management REST API
+**Run Status**: `COMPLETED` | **Total Duration**: 0.30s | **Total Tokens**: 0 | **Iterations**: 0
 
- TRACEABILITY MATRIX:
-   R-001 -> src/models.py, src/database.py -> test_r001_create_book -> PASSED
-   R-002 -> src/models.py, src/database.py -> test_r002_patron_registration -> PASSED
-   R-003 -> src/routes.py                 -> test_r003_checkout_book -> PASSED
-   R-004 -> src/routes.py                 -> test_r004_return_book -> PASSED
-   R-005 -> src/routes.py                 -> test_r005_overdue_tracking -> PASSED
+| Stage | Agent | Status | Invoked | Duration | Gate Result | Attempts |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `requirements` | RequirementsAgent | deterministic | no | 0.10s | G1 (Passed) | 3 |
+| `design` | DesignAgent | deterministic | no | 0.10s | G2 (Passed) | 1 |
+| `development` | DeveloperAgent | deterministic | no | 0.10s | G3 (Passed) | 3 |
+| `testing` | TesterAgent | deterministic | no | 0.00s | G4 (Passed) | 4 |
+| `debugging` | DebuggerAgent | skipped (0 defects) | no | 0.00s | G4 (Passed) | 0 |
+| `review` | ReviewerAgent | deterministic | no | 0.00s | G5 (Passed) | 0 |
+| `documentation` | DocumenterAgent | deterministic | no | 0.00s | G6 (Passed) | 0 |
 
- Full report available at: runs/run_library_api/RUN_REPORT.md
+Test Execution & Coverage Summary:
+- Total Tests: 13 | Passed: 13 | Failed: 0 | Code Coverage: 71.0% | Summary: 13 passed in 3.45s
+- Review Findings: 0 critical, 0 major, 0 minor
+- Traceability Matrix (R-001..R-010): 6 PASSED (R-001..R-004, R-006..R-007), 4 UNTESTED (R-005, R-008..R-010 keyword mismatch)
 ```
+
+> **Note on Honest Reporting**: `run_library_api` was recorded before per-stage LLM token tracking was introduced, so `RUN_REPORT.md` and `state.json` honestly report `0` tokens and `Invoked: no` rather than fabricating token numbers, and flag the 4 keyword-mismatched requirements (`R-005`, `R-008`, `R-009`, `R-010`) as `UNTESTED`. Meanwhile, `benchmarks/eval_results.json` records a completed System B (`DevFactory`) benchmark on `Library Management REST API` at `99,735` tokens in `59.0s` (`13/13` tests, `71.0%` coverage, `100.0%` requirements covered, `11` debug cycles).
 
 ---
 
-### [06:30 – 08:00] Interactive Streamlit Dashboard Walkthrough
+### [06:00 – 08:00] Interactive Streamlit Dashboard Walkthrough
 
 **Action**: Launch the DevFactory dashboard:
 ```bash
@@ -191,18 +115,12 @@ streamlit run devfactory/ui/app.py
 ```
 
 **Speaker Points while displaying the browser:**
-1. **Pipeline View**: Point out the 7 stage cards, real-time stage badges (`PASSED`, `RUNNING`), token counters, and duration meters.
-2. **Live Run Banner**: Highlight the visible banner: `LIVE RUN — Model: openai/gpt-oss-120b` (proving zero fake/mocked UI state).
-3. **Approval Buttons**: Demonstrate how the interactive approval buttons permit human-in-the-loop validation directly from the web interface.
-4. **Artifact Tabs**: Click through the tabs:
-   - **Requirements**: R-001 through R-005 with Given/When/Then acceptance criteria.
-   - **Design**: Architecture manifest and module relationships.
-   - **Code**: File tree explorer and source code viewer.
-   - **Tests & Coverage**: Interactive 71.0% coverage report and passing test list.
-   - **Review**: Severity breakdown (0 criticals).
-   - **Docs**: Formatted `README.md` and `docs/ARCHITECTURE.md`.
-   - **Traceability**: Complete bidirectional mapping table.
-5. **Project Zip Download**: Click the **Download project (.zip)** button in the sidebar to show one-click export of the fully verified project codebase.
+1. **Run History Selector**: Select any saved run from `runs/` (such as `run_build_a_library_manageme_1796060079` or `run_library_api`) in the sidebar.
+2. **Pipeline View**: Inspect the 7 stage cards, honest status badges (`COMPLETED`, `FAILED`, `DETERMINISTIC`, `REUSED`, `SKIPPED`), token counters, and duration meters.
+3. **Live Run Banner**: Highlight the header banner showing the active model (`openai/gpt-oss-120b`) and live execution mode.
+4. **Approval Controls**: When a run is paused at a human approval gate (`status: stopped_approval`), the dashboard renders **Approve Gate** and **Reject Gate** action buttons alongside the artifact preview.
+5. **Artifact Tabs**: Click through the 7 tabs (`Requirements`, `Design`, `Code`, `Tests & Coverage`, `Review`, `Docs`, `Traceability`) plus the metrics charts and `events.jsonl` log viewer.
+6. **Project Zip Download**: Click **Download project (.zip)** in the sidebar to export the generated project directory.
 
 **Closing Statement:**
-> *"DevFactory AI bridges the gap between conversational code generation and disciplined software engineering. Through strict least-privilege boundaries, automated quality gates, closed-loop debugging, and full requirement traceability, it produces tested, verified, and production-ready software autonomously."*
+> *"DevFactory AI bridges the gap between conversational code generation and disciplined software engineering through strict least-privilege boundaries, automated quality gates, closed-loop debugging, and honest requirement traceability."*

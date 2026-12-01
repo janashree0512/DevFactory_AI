@@ -19,7 +19,16 @@ from typing import Any, Union
 from agent.agent import AgentResult
 from agent.diagnostics import DiagnosticReport, parse_execution_error
 from config import DEFAULT_MODEL, load_config
-from devfactory.agents.base import AgentContext, AgentSpec, BaseAgent, DevFactoryCodeMateAgent
+from devfactory.agents.base import (
+    AgentContext,
+    AgentSpec,
+    BaseAgent,
+    DevFactoryCodeMateAgent,
+    collect_tool_calls_from_history,
+    compute_honest_duration,
+    merge_tool_counts,
+    safe_metric_int,
+)
 from devfactory.artifacts.models import AgentOutcome, TestReport
 from devfactory.artifacts.store import ArtifactStore
 
@@ -27,7 +36,7 @@ from devfactory.artifacts.store import ArtifactStore
 def create_debugger_agent(model: str = DEFAULT_MODEL) -> "DebuggerAgent":
     """Factory creating a least-privileged Debugger Agent."""
     spec = AgentSpec(
-        name="debugger",
+        name="DebuggerAgent",
         system_prompt_path="devfactory/prompts/debugger.md",
         allowed_tools=[
             "create_file",
@@ -160,8 +169,12 @@ class DebuggerAgent(BaseAgent):
         scoped_registry = self.build_scoped_registry(agent_config)
         system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
         total_tokens = 0
         total_iterations = 0
+        total_tool_calls = 0
+        tool_calls_by_tool: dict[str, int] = {}
         disputes_raised: list[dict[str, Any]] = []
         patched_files: list[str] = []
 
@@ -220,19 +233,41 @@ class DebuggerAgent(BaseAgent):
             )
 
             res: AgentResult = debug_agent.run(debug_task, max_iterations=self.spec.max_iterations)
-            total_tokens += res.total_tokens
-            total_iterations += res.iterations
+            p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
+            c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))
+            t_tok = safe_metric_int(getattr(res, "total_tokens", 0))
+            if t_tok == 0 and (p_tok + c_tok) > 0:
+                t_tok = p_tok + c_tok
+            total_prompt_tokens += p_tok
+            total_completion_tokens += c_tok
+            total_tokens += t_tok
+            total_iterations += safe_metric_int(getattr(res, "iterations", 0))
+            tc, tools = collect_tool_calls_from_history(
+                getattr(res, "action_history", None),
+                event_logger=context.event_logger,
+                stage=context.stage,
+                agent_name=self.spec.name,
+            )
+            total_tool_calls += tc
+            merge_tool_counts(tool_calls_by_tool, tools)
 
             # Extract any files modified in src/
+            if isinstance(getattr(res, "action_history", None), list):
+                for rec in res.action_history:
+                    if getattr(rec, "tool_name", None) in {"edit_file", "create_file"}:
+                        targs = getattr(rec, "arguments", {}) or {}
+                        fname = targs.get("filename") or targs.get("path")
+                        if fname and fname not in patched_files:
+                            patched_files.append(fname)
             for action in debug_agent.state.action_logs:
-                tool_name = action.get("tool")
-                tool_args = action.get("arguments", {})
+                tool_name = action.get("action") or action.get("tool")
+                tool_args = action.get("details") or action.get("arguments", {})
                 if tool_name in {"edit_file", "create_file"}:
                     fname = tool_args.get("filename") or tool_args.get("path")
                     if fname and fname not in patched_files:
                         patched_files.append(fname)
 
-        elapsed = time.perf_counter() - start_time
+        duration = compute_honest_duration(start_time, total_tokens)
         success = (len(disputes_raised) > 0 or len(patched_files) > 0)
 
         if context.event_logger:
@@ -243,8 +278,13 @@ class DebuggerAgent(BaseAgent):
                 details={
                     "patched_files": patched_files,
                     "disputes_raised": len(disputes_raised),
+                    "prompt_tokens": total_prompt_tokens,
+                    "completion_tokens": total_completion_tokens,
                     "tokens": total_tokens,
-                    "iterations": total_iterations
+                    "iterations": total_iterations,
+                    "tool_calls": total_tool_calls,
+                    "tool_calls_by_tool": dict(tool_calls_by_tool),
+                    "duration": duration,
                 }
             )
 
@@ -255,7 +295,11 @@ class DebuggerAgent(BaseAgent):
                 "disputes_raised": disputes_raised
             },
             tokens=total_tokens,
+            prompt_tokens=total_prompt_tokens,
+            completion_tokens=total_completion_tokens,
             iterations=total_iterations,
             correction_attempts=0,
-            duration=round(elapsed, 2)
+            tool_calls=total_tool_calls,
+            tool_calls_by_tool=dict(tool_calls_by_tool),
+            duration=duration
         )

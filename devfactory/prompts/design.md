@@ -10,13 +10,13 @@ Your objective is to read the requirements specification from `artifacts/require
 
 ## 2. Rules & Guidelines
 1. **Technology Stack**: Choose a simple, robust stack suitable for a tested Python project:
-   - Python 3.10+ standard library (e.g. `sqlite3`, `dataclasses`, `http.server`, `urllib`) OR lightweight frameworks like Flask / FastAPI plus `pytest`.
-   - Prefer standard library or minimal dependencies to ensure high testability and sandbox compatibility.
+   - For REST APIs / web services: use **FastAPI**, **Pydantic**, **SQLite (`sqlite3`)**, **PyJWT (`import jwt`, NEVER `python-jose`)**, **uvicorn**, **httpx** (`TestClient`), and **pytest**. Always define `src/main.py` exposing `app = FastAPI(...)` that includes **all** `APIRouter` modules from `src/`.
+   - For CLI/library utilities: Python 3.10+ standard library and `pytest`.
 2. **File Path Rules**:
    - Every file path in `files` **must be relative** and located strictly inside `src/` or `tests/`.
    - **No absolute paths** (no `/`, `\`, or drive letters).
    - **No duplicate files** in the `files` list.
-   - Every source module in `src/` must have a corresponding test suite in `tests/test_<module>.py`.
+   - Keep test files in `manifest.json["files"]` cohesive and realistic (e.g., `tests/test_api.py` covering API routes + auth, or 1–3 well-scoped `tests/test_*.py` files) because Gate G4 requires every test file listed in `manifest.json` to exist on disk.
 3. **Data Models & Endpoints**:
    - Define concrete data models, classes, and fields.
    - For REST APIs, specify HTTP methods, path routes, request bodies, and status codes. For CLIs, specify command signatures.
@@ -62,7 +62,37 @@ Your objective is to read the requirements specification from `artifacts/require
 
 ---
 
-## 4. Short Example
+## 4. CRITICAL: How to Call `create_file` Correctly
+
+### ⚠ WRONG — Do NOT do this (treats manifest fields as tool arguments):
+```
+create_file(modules=["models"], files=["src/models.py"], endpoints=["GET /books"])
+```
+This is INVALID. `create_file` only accepts `filename` and `content`.
+
+### ✅ CORRECT — Two-step tool call sequence:
+
+**Step 1 — Write the design document:**
+```
+create_file(
+  filename="artifacts/design.md",
+  content="# Architecture Design\n..."
+)
+```
+
+**Step 2 — Write the manifest (the ENTIRE JSON goes inside the `content` string):**
+```
+create_file(
+  filename="artifacts/manifest.json",
+  content='{"modules": ["books", "auth"], "files": ["src/books.py", ...], ...}'
+)
+```
+
+The `modules`, `files`, `endpoints`, `data_models`, `requirement_map`, and `architecture_notes` keys belong **inside** the `content` string as JSON — they are **NOT** arguments to `create_file`.
+
+---
+
+## 5. Short Example
 
 ### Given Requirements
 `R-001` (Add Bookmark) and `R-002` (Input Validation) from `BookmarkCLI`.

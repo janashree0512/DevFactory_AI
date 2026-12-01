@@ -132,7 +132,7 @@ class GroqClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
-        max_tokens: int | None = None
+        max_tokens: int | None = 8192
     ) -> LLMResponse:
         """
         Send a conversation thread (with optional tools) to Groq.
@@ -147,21 +147,28 @@ class GroqClient:
             "messages": messages,
             "temperature": temperature,
         }
-        if max_tokens:
-            payload["max_tokens"] = max_tokens
+        # Dynamic token budget guarding against on-demand 8,000 TPM limit:
+        effective_max_tokens = max_tokens or 2048
+        est_prompt_chars = sum(len(str(m.get("content") or "")) for m in messages)
+        est_prompt_tokens = est_prompt_chars // 3
+        if est_prompt_tokens + effective_max_tokens > 7200:
+            effective_max_tokens = max(512, 7200 - est_prompt_tokens)
+        payload["max_tokens"] = effective_max_tokens
+
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
         logger.info(
-            "Sending chat request to Groq (%s) with %d message(s) and %d tool(s).",
+            "Sending chat request to Groq (%s) with %d message(s) and %d tool(s) (max_tokens=%d).",
             self.model_name,
             len(messages),
-            len(tools) if tools else 0
+            len(tools) if tools else 0,
+            effective_max_tokens
         )
 
         # ---- Retry loop (rate-limit / 5xx server / network errors) ----
-        max_retries = 3
+        max_retries = 5
         for attempt in range(1, max_retries + 1):
             try:
                 raw_response = client.chat.completions.create(**payload)
@@ -207,7 +214,7 @@ class GroqClient:
                     if attempt < max_retries:
                         import re
                         m = re.search(r"try again in ([\d\.]+)s", err_str, re.IGNORECASE)
-                        wait_sec = float(m.group(1)) + 1.0 if m else max(20.0, 15.0 * attempt)
+                        wait_sec = float(m.group(1)) + 2.0 if m else max(45.0, 30.0 * attempt)
                         time.sleep(wait_sec)
                         continue
                     else:

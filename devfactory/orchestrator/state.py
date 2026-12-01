@@ -31,14 +31,27 @@ STAGES: tuple[str, ...] = (
 PIPELINE_STAGES: list[str] = list(STAGES)
 
 
+def _merge_tool_counts(dst: dict[str, int], src: dict[str, int] | None) -> None:
+    """Merge tool call counts from src into dst in place."""
+    if not src:
+        return
+    for name, count in src.items():
+        dst[name] = dst.get(name, 0) + int(count)
+
+
 @dataclass
 class StageState:
     """State tracking for a single pipeline stage."""
     name: str
     status: str = "pending"  # "pending", "in_progress", "completed", "failed", "skipped"
     attempts: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     tokens: int = 0
     iterations: int = 0
+    correction_attempts: int = 0
+    tool_calls: int = 0
+    tool_calls_by_tool: dict[str, int] = field(default_factory=dict)
     duration: float = 0.0
     gate_name: str | None = None
     gate_passed: bool | None = None
@@ -52,8 +65,13 @@ class StageState:
             "name": self.name,
             "status": self.status,
             "attempts": self.attempts,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
             "tokens": self.tokens,
             "iterations": self.iterations,
+            "correction_attempts": self.correction_attempts,
+            "tool_calls": self.tool_calls,
+            "tool_calls_by_tool": dict(self.tool_calls_by_tool),
             "duration": round(self.duration, 4),
             "gate_name": self.gate_name,
             "gate_passed": self.gate_passed,
@@ -69,8 +87,13 @@ class StageState:
             name=str(data.get("name", "")),
             status=str(data.get("status", "pending")),
             attempts=int(data.get("attempts", 0)),
+            prompt_tokens=int(data.get("prompt_tokens", 0)),
+            completion_tokens=int(data.get("completion_tokens", 0)),
             tokens=int(data.get("tokens", 0)),
             iterations=int(data.get("iterations", 0)),
+            correction_attempts=int(data.get("correction_attempts", 0)),
+            tool_calls=int(data.get("tool_calls", 0)),
+            tool_calls_by_tool=dict(data.get("tool_calls_by_tool", {})),
             duration=float(data.get("duration", 0.0)),
             gate_name=data.get("gate_name"),
             gate_passed=data.get("gate_passed"),
@@ -89,17 +112,36 @@ class PipelineState:
     status: str = "in_progress"  # "in_progress", "completed", "failed", "stopped_budget", "stopped_approval"
     current_stage: str = "requirements"
     stages: dict[str, StageState] = field(default_factory=dict)
+    total_prompt_tokens: int = 0
+    total_completion_tokens: int = 0
     total_tokens: int = 0
     total_iterations: int = 0
+    total_correction_attempts: int = 0
+    total_tool_calls: int = 0
     total_duration: float = 0.0
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     stop_reason: str | None = None
 
     def __post_init__(self):
-        if not self.stages:
-            for stg in PIPELINE_STAGES:
-                self.stages[stg] = StageState(name=stg)
+        normalized: dict[str, StageState] = {}
+        for stg in PIPELINE_STAGES:
+            if stg in self.stages and isinstance(self.stages[stg], StageState):
+                normalized[stg] = self.stages[stg]
+            else:
+                normalized[stg] = StageState(name=stg)
+        self.stages = normalized
+
+    def recompute_totals(self) -> None:
+        """Recompute run-wide totals strictly from canonical STAGES."""
+        canonical = [self.stages[stg] for stg in STAGES if stg in self.stages]
+        self.total_prompt_tokens = sum(s.prompt_tokens for s in canonical)
+        self.total_completion_tokens = sum(s.completion_tokens for s in canonical)
+        self.total_tokens = sum(s.tokens for s in canonical)
+        self.total_iterations = sum(s.iterations for s in canonical)
+        self.total_correction_attempts = sum(s.correction_attempts for s in canonical)
+        self.total_tool_calls = sum(s.tool_calls for s in canonical)
+        self.total_duration = round(sum(s.duration for s in canonical), 4)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,9 +149,13 @@ class PipelineState:
             "idea": self.idea,
             "status": self.status,
             "current_stage": self.current_stage,
+            "total_prompt_tokens": self.total_prompt_tokens,
+            "total_completion_tokens": self.total_completion_tokens,
             "total_tokens": self.total_tokens,
             "total_iterations": self.total_iterations,
-            "total_duration": round(self.total_duration, 2),
+            "total_correction_attempts": self.total_correction_attempts,
+            "total_tool_calls": self.total_tool_calls,
+            "total_duration": round(self.total_duration, 4),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "stop_reason": self.stop_reason,
@@ -120,17 +166,36 @@ class PipelineState:
     def from_dict(cls, data: dict[str, Any]) -> "PipelineState":
         raw_stages = data.get("stages", {})
         parsed_stages = {
-            k: StageState.from_dict(v) if isinstance(v, dict) else v
+            k: StageState.from_dict({**v, "name": v.get("name") or k}) if isinstance(v, dict) else v
             for k, v in raw_stages.items()
+            if k in STAGES
         }
+        # Migrate legacy merged 'testing_debugging' gate/status metadata cleanly without inventing tokens
+        if "testing_debugging" in raw_stages and "testing" not in parsed_stages:
+            td = raw_stages["testing_debugging"]
+            if isinstance(td, dict):
+                parsed_stages["testing"] = StageState.from_dict({**td, "name": "testing"})
+                if td.get("gate_passed") is True and "debugging" not in parsed_stages:
+                    parsed_stages["debugging"] = StageState(
+                        name="debugging",
+                        status="skipped",
+                        gate_name=td.get("gate_name") or "G4",
+                        gate_passed=True,
+                        gate_message="Debugging skipped: zero test failures",
+                        agent_invoked=False,
+                    )
         return cls(
             run_id=str(data.get("run_id", "")),
             idea=str(data.get("idea", "")),
             status=str(data.get("status", "in_progress")),
             current_stage=str(data.get("current_stage", "requirements")),
             stages=parsed_stages,
+            total_prompt_tokens=int(data.get("total_prompt_tokens", 0)),
+            total_completion_tokens=int(data.get("total_completion_tokens", 0)),
             total_tokens=int(data.get("total_tokens", 0)),
             total_iterations=int(data.get("total_iterations", 0)),
+            total_correction_attempts=int(data.get("total_correction_attempts", 0)),
+            total_tool_calls=int(data.get("total_tool_calls", 0)),
             total_duration=float(data.get("total_duration", 0.0)),
             created_at=float(data.get("created_at", time.time())),
             updated_at=float(data.get("updated_at", time.time())),
@@ -139,6 +204,7 @@ class PipelineState:
 
     def save(self, store: ArtifactStore) -> Path:
         """Persist state.json into the run folder."""
+        self.recompute_totals()
         self.updated_at = time.time()
         store.run_dir.mkdir(parents=True, exist_ok=True)
         target_path = store.run_dir / "state.json"
@@ -167,6 +233,36 @@ class PipelineState:
         self.current_stage = stage_name
         self.updated_at = time.time()
 
+    def add_partial_stage_metrics(
+        self,
+        stage_name: str,
+        tokens: int = 0,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        iterations: int = 0,
+        correction_attempts: int = 0,
+        tool_calls: int = 0,
+        tool_calls_by_tool: dict[str, int] | None = None,
+        duration: float = 0.0,
+        agent_invoked: bool | None = None,
+    ) -> None:
+        """Accumulate partial metrics (e.g. from an interrupted stage attempt)."""
+        if stage_name not in self.stages:
+            self.stages[stage_name] = StageState(name=stage_name)
+        stg = self.stages[stage_name]
+        stg.prompt_tokens += prompt_tokens
+        stg.completion_tokens += completion_tokens
+        stg.tokens += tokens
+        stg.iterations += iterations
+        stg.correction_attempts += correction_attempts
+        stg.tool_calls += tool_calls
+        _merge_tool_counts(stg.tool_calls_by_tool, tool_calls_by_tool)
+        stg.duration = round(stg.duration + duration, 4)
+        if agent_invoked is not None:
+            stg.agent_invoked = agent_invoked
+        self.recompute_totals()
+        self.updated_at = time.time()
+
     def mark_stage_completed(
         self,
         stage_name: str,
@@ -178,15 +274,25 @@ class PipelineState:
         gate_message: str | None = None,
         agent_invoked: bool = True,
         reused: bool = False,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        correction_attempts: int = 0,
+        tool_calls: int = 0,
+        tool_calls_by_tool: dict[str, int] | None = None,
     ) -> None:
         """Record successful completion of a stage and its quality gate."""
         if stage_name not in self.stages:
             self.stages[stage_name] = StageState(name=stage_name)
         stg = self.stages[stage_name]
         stg.status = "completed"
+        stg.prompt_tokens += prompt_tokens
+        stg.completion_tokens += completion_tokens
         stg.tokens += tokens
         stg.iterations += iterations
-        stg.duration += duration
+        stg.correction_attempts += correction_attempts
+        stg.tool_calls += tool_calls
+        _merge_tool_counts(stg.tool_calls_by_tool, tool_calls_by_tool)
+        stg.duration = round(stg.duration + duration, 4)
         stg.gate_name = gate_name
         stg.gate_passed = gate_passed
         stg.gate_message = gate_message
@@ -194,9 +300,7 @@ class PipelineState:
         stg.agent_invoked = agent_invoked
         stg.reused = reused
 
-        self.total_tokens += tokens
-        self.total_iterations += iterations
-        self.total_duration += duration
+        self.recompute_totals()
         self.updated_at = time.time()
 
     def mark_stage_skipped(
@@ -219,6 +323,7 @@ class PipelineState:
         stg.gate_passed = gate_passed
         stg.gate_message = gate_message or reason
         stg.error = None
+        self.recompute_totals()
         self.updated_at = time.time()
 
     def mark_stage_reused(
@@ -242,6 +347,7 @@ class PipelineState:
         if gate_message:
             stg.gate_message = gate_message
         stg.error = None
+        self.recompute_totals()
         self.updated_at = time.time()
 
     def mark_stage_failed(
@@ -254,15 +360,25 @@ class PipelineState:
         gate_name: str | None = None,
         gate_message: str | None = None,
         agent_invoked: bool | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        correction_attempts: int = 0,
+        tool_calls: int = 0,
+        tool_calls_by_tool: dict[str, int] | None = None,
     ) -> None:
         """Record failure of a stage or its quality gate."""
         if stage_name not in self.stages:
             self.stages[stage_name] = StageState(name=stage_name)
         stg = self.stages[stage_name]
         stg.status = "failed"
+        stg.prompt_tokens += prompt_tokens
+        stg.completion_tokens += completion_tokens
         stg.tokens += tokens
         stg.iterations += iterations
-        stg.duration += duration
+        stg.correction_attempts += correction_attempts
+        stg.tool_calls += tool_calls
+        _merge_tool_counts(stg.tool_calls_by_tool, tool_calls_by_tool)
+        stg.duration = round(stg.duration + duration, 4)
         stg.error = error
         stg.gate_name = gate_name
         stg.gate_passed = False
@@ -270,9 +386,7 @@ class PipelineState:
         if agent_invoked is not None:
             stg.agent_invoked = agent_invoked
 
-        self.total_tokens += tokens
-        self.total_iterations += iterations
-        self.total_duration += duration
+        self.recompute_totals()
         self.current_stage = stage_name
         self.status = "failed"
         self.stop_reason = f"Stage '{stage_name}' failed: {error}"

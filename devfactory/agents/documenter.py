@@ -190,7 +190,7 @@ def generate_architecture_doc(
 def create_documenter_agent(model: str = DEFAULT_MODEL) -> "DocumenterAgent":
     """Factory creating a least-privileged Documenter Agent."""
     spec = AgentSpec(
-        name="documenter",
+        name="DocumenterAgent",
         system_prompt_path="devfactory/prompts/documenter.md",
         allowed_tools=[
             "create_file",
@@ -267,14 +267,18 @@ class DocumenterAgent(BaseAgent):
         # 4. Evaluate Gate G6
         g6: GateResult = evaluate_gate_g6(project_dir)
 
-        elapsed = time.perf_counter() - start_time
+        elapsed = round(time.perf_counter() - start_time, 4)
 
         if context.event_logger:
             context.event_logger.log(
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="documenter_finish",
-                details={"gate_g6_passed": g6.passed, "readme_size": len(readme_content)}
+                details={
+                    "gate_g6_passed": g6.passed,
+                    "readme_size": len(readme_content),
+                    "duration": elapsed,
+                }
             )
 
         return AgentOutcome(
@@ -286,7 +290,11 @@ class DocumenterAgent(BaseAgent):
                 "deterministic": True,
             },
             tokens=0,
+            prompt_tokens=0,
+            completion_tokens=0,
             iterations=1,
             correction_attempts=0,
-            duration=round(elapsed, 2)
+            tool_calls=0,
+            tool_calls_by_tool={},
+            duration=elapsed
         )

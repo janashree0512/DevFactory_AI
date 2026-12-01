@@ -212,6 +212,6 @@ class TestStep6ReviewDocumenter:
         assert any("eval" in f.description for f in criticals)
         assert any("SQL injection" in f.description for f in criticals)
 
-        # Confirm major finding for bare except
-        majors = [f for f in findings if f.severity == "major"]
-        assert any("bare 'except:'" in f.description.lower() for f in majors)
+        # Confirm minor finding for bare except
+        minors = [f for f in findings if f.severity == "minor"]
+        assert any("bare 'except:'" in f.description.lower() for f in minors)

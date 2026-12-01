@@ -66,7 +66,8 @@ class PipelineConfig:
     max_stage_iterations: int = 10
     max_stage_retries: int = 2
     max_debug_cycles: int = 3
-    min_test_coverage: float = 70.0
+    min_test_coverage: float = 80.0
+    reuse_existing: bool = False
     model_name: str = DEFAULT_MODEL
     stage_callback: Callable[[str, str, dict[str, Any]], None] | None = None
 
@@ -128,24 +129,43 @@ class FactoryPipeline:
         spent_iters: int = 0,
         spent_dur: float = 0.0,
         agent_invoked: bool = False,
+        spent_prompt_tokens: int = 0,
+        spent_completion_tokens: int = 0,
+        spent_corrections: int = 0,
+        spent_tool_calls: int = 0,
+        spent_tool_calls_by_tool: dict[str, int] | None = None,
     ) -> None:
         """Persist stopped_budget status mid-stage or between stages."""
-        if spent_tokens or spent_iters or spent_dur or agent_invoked:
+        if (
+            spent_tokens
+            or spent_prompt_tokens
+            or spent_completion_tokens
+            or spent_iters
+            or spent_dur
+            or spent_tool_calls
+            or agent_invoked
+        ):
+            self.state.add_partial_stage_metrics(
+                stage_name=stage_name,
+                tokens=spent_tokens,
+                prompt_tokens=spent_prompt_tokens,
+                completion_tokens=spent_completion_tokens,
+                iterations=spent_iters,
+                correction_attempts=spent_corrections,
+                tool_calls=spent_tool_calls,
+                tool_calls_by_tool=spent_tool_calls_by_tool,
+                duration=spent_dur,
+                agent_invoked=agent_invoked,
+            )
             stg = self.state.stages.get(stage_name)
             if stg:
-                stg.tokens += spent_tokens
-                stg.iterations += spent_iters
-                stg.duration += spent_dur
                 stg.status = "failed"
                 stg.error = reason
-                stg.agent_invoked = agent_invoked
-            self.state.total_tokens += spent_tokens
-            self.state.total_iterations += spent_iters
-            self.state.total_duration += spent_dur
 
         self.state.status = "stopped_budget"
         self.state.stop_reason = reason
         self.state.save(self.store)
+        self._persist_metrics(generate_report=False)
         self.event_logger.log(
             stage=stage_name,
             agent="orchestrator",
@@ -157,6 +177,33 @@ class FactoryPipeline:
                 self.config.stage_callback(stage_name, "stopped_budget", {"reason": reason})
             except Exception:
                 pass
+
+    def _persist_metrics(self, generate_report: bool = False) -> None:
+        """Persist metrics.json (and optionally RUN_REPORT.md) from state.json."""
+        try:
+            from devfactory.observability.metrics import collect_run_metrics, save_run_metrics
+            from devfactory.observability.report import generate_run_report
+
+            metrics = collect_run_metrics(self.config.run_id, store=self.store)
+            save_run_metrics(metrics, store=self.store)
+            if generate_report:
+                generate_run_report(self.config.run_id, store=self.store)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _outcome_metrics(outcome: AgentOutcome) -> dict[str, Any]:
+        """Extract metric kwargs from an AgentOutcome for PipelineState."""
+        return {
+            "tokens": int(getattr(outcome, "tokens", 0)),
+            "prompt_tokens": int(getattr(outcome, "prompt_tokens", 0)),
+            "completion_tokens": int(getattr(outcome, "completion_tokens", 0)),
+            "iterations": int(getattr(outcome, "iterations", 0)),
+            "correction_attempts": int(getattr(outcome, "correction_attempts", 0)),
+            "tool_calls": int(getattr(outcome, "tool_calls", 0)),
+            "tool_calls_by_tool": dict(getattr(outcome, "tool_calls_by_tool", {}) or {}),
+            "duration": float(getattr(outcome, "duration", 0.0)),
+        }
 
     # ------------------------------------------------------------------
     # Human approval gate
@@ -204,6 +251,9 @@ class FactoryPipeline:
     # ------------------------------------------------------------------
 
     def _make_ctx(self, stage: str, task: str, state_extras: dict[str, Any] | None = None) -> AgentContext:
+        state_payload: dict[str, Any] = {"reuse_existing": bool(self.config.reuse_existing)}
+        if state_extras:
+            state_payload.update(state_extras)
         return AgentContext(
             run_id=self.config.run_id,
             task=task,
@@ -212,7 +262,7 @@ class FactoryPipeline:
             event_logger=self.event_logger,
             config=self.app_config,
             llm_client=self.llm_client,
-            state=dict(state_extras or {}),
+            state=state_payload,
         )
 
     # ------------------------------------------------------------------
@@ -286,6 +336,9 @@ class FactoryPipeline:
                     break
                 except Exception as exc:
                     error_msg = str(exc)
+                    partial = getattr(exc, "_partial_metrics", None)
+                    if isinstance(partial, dict):
+                        self.state.add_partial_stage_metrics(stage_name=stage_name, **partial)
                     self.event_logger.log(
                         stage=stage_name,
                         agent="orchestrator",
@@ -304,6 +357,7 @@ class FactoryPipeline:
                 if stg_obj is None or stg_obj.status != "failed":
                     self.state.mark_stage_failed(stage_name, error_msg or "Stage failed gate checks")
                 self.state.save(self.store)
+                self._persist_metrics(generate_report=False)
                 self.event_logger.log(
                     stage=stage_name,
                     agent="orchestrator",
@@ -365,21 +419,16 @@ class FactoryPipeline:
             agent="orchestrator",
             event_type="pipeline_completed",
             details={
+                "total_prompt_tokens": self.state.total_prompt_tokens,
+                "total_completion_tokens": self.state.total_completion_tokens,
                 "total_tokens": self.state.total_tokens,
+                "total_tool_calls": self.state.total_tool_calls,
                 "total_duration": self.state.total_duration,
             },
         )
 
         # 7. Metrics and run report
-        try:
-            from devfactory.observability.metrics import collect_run_metrics, save_run_metrics
-            from devfactory.observability.report import generate_run_report
-
-            metrics = collect_run_metrics(self.config.run_id, store=self.store)
-            save_run_metrics(metrics, store=self.store)
-            generate_run_report(self.config.run_id, store=self.store)
-        except Exception:
-            pass
+        self._persist_metrics(generate_report=True)
 
         return self.state
 
@@ -398,28 +447,25 @@ class FactoryPipeline:
 
         g1: GateResult = evaluate_gate_g1(self.store.artifacts_dir)
         # agent.run(ctx) executed -> agent_invoked=True regardless of token count
+        m = self._outcome_metrics(outcome)
         if not g1.passed:
             self.state.mark_stage_failed(
                 stage_name=stage_name,
                 error=g1.message,
-                tokens=outcome.tokens,
-                iterations=outcome.iterations,
-                duration=outcome.duration,
                 gate_name=g1.name,
                 gate_message=g1.message,
                 agent_invoked=True,
+                **m,
             )
             return False, g1.message
 
         self.state.mark_stage_completed(
             stage_name=stage_name,
-            tokens=outcome.tokens,
-            iterations=outcome.iterations,
-            duration=outcome.duration,
             gate_name=g1.name,
             gate_passed=g1.passed,
             gate_message=g1.message,
             agent_invoked=True,
+            **m,
         )
         return True, None
 
@@ -433,28 +479,25 @@ class FactoryPipeline:
         outcome: AgentOutcome = agent.run(ctx)
 
         g2: GateResult = evaluate_gate_g2(self.store.artifacts_dir)
+        m = self._outcome_metrics(outcome)
         if not g2.passed:
             self.state.mark_stage_failed(
                 stage_name=stage_name,
                 error=g2.message,
-                tokens=outcome.tokens,
-                iterations=outcome.iterations,
-                duration=outcome.duration,
                 gate_name=g2.name,
                 gate_message=g2.message,
                 agent_invoked=True,
+                **m,
             )
             return False, g2.message
 
         self.state.mark_stage_completed(
             stage_name=stage_name,
-            tokens=outcome.tokens,
-            iterations=outcome.iterations,
-            duration=outcome.duration,
             gate_name=g2.name,
             gate_passed=g2.passed,
             gate_message=g2.message,
             agent_invoked=True,
+            **m,
         )
         return True, None
 
@@ -467,36 +510,37 @@ class FactoryPipeline:
         ctx = self._make_ctx(stage_name, "Implement source code from manifest.json in dependency order")
         outcome: AgentOutcome = agent.run(ctx)
 
-        g3: GateResult = evaluate_gate_g3(self.store.project_dir)
+        g3: GateResult = evaluate_gate_g3(
+            self.store.project_dir,
+            manifest_path=self.store.artifacts_dir / "manifest.json",
+        )
+        m = self._outcome_metrics(outcome)
         if not g3.passed:
             self.state.mark_stage_failed(
                 stage_name=stage_name,
                 error=g3.message,
-                tokens=outcome.tokens,
-                iterations=outcome.iterations,
-                duration=outcome.duration,
                 gate_name=g3.name,
                 gate_message=g3.message,
                 agent_invoked=True,
+                **m,
             )
             return False, g3.message
 
         self.state.mark_stage_completed(
             stage_name=stage_name,
-            tokens=outcome.tokens,
-            iterations=outcome.iterations,
-            duration=outcome.duration,
             gate_name=g3.name,
             gate_passed=g3.passed,
             gate_message=g3.message,
             agent_invoked=True,
+            **m,
         )
         return True, None
 
     def _run_testing_stage(self) -> tuple[bool, str | None]:
         """
-        Stage 4 -- Testing: always runs TesterAgent and evaluates Gate G4.
-        Records G4 outcome so Stage 5 (debugging) knows whether defects exist.
+        Stage 4 -- Testing: runs TesterAgent and evaluates Gate G4.
+        If Gate G4 fails, feeds the G4 failure back to TesterAgent once before
+        proceeding to Stage 5 (the Debugger loop).
         """
         stage_name = "testing"
         self.state.mark_stage_start(stage_name)
@@ -505,14 +549,92 @@ class FactoryPipeline:
         ctx = self._make_ctx(stage_name, "Author requirement-traced tests and execute pytest with coverage")
         outcome: AgentOutcome = tester.run(ctx)
 
+        om0 = self._outcome_metrics(outcome)
+        total_tokens = om0["tokens"]
+        total_prompt = om0["prompt_tokens"]
+        total_comp = om0["completion_tokens"]
+        total_iters = om0["iterations"]
+        total_corrections = om0["correction_attempts"]
+        total_tools = om0["tool_calls"]
+        tools_by_tool: dict[str, int] = dict(om0["tool_calls_by_tool"])
+        total_dur = om0["duration"]
+
         report_source = outcome.artifacts.get("test_report") or (self.store.artifacts_dir / "test_report.json")
-        g4: GateResult = evaluate_gate_g4(report_source, min_coverage=self.config.min_test_coverage)
+        g4: GateResult = evaluate_gate_g4(
+            report_source,
+            min_coverage=self.config.min_test_coverage,
+            project_dir=self.store.project_dir,
+            artifacts_dir=self.store.artifacts_dir,
+        )
+
+        # Gate G4 failure feeds the Tester once before entering Debugger loop
+        if not g4.passed:
+            self.event_logger.log(
+                stage=stage_name,
+                agent="orchestrator",
+                event_type="g4_tester_retry",
+                details={"message": g4.message, **g4.details},
+            )
+            budget_ok, budget_reason = self._check_budget(pending_tokens=total_tokens)
+            if not budget_ok:
+                self._trigger_budget_stop(
+                    stage_name,
+                    budget_reason or "Budget exceeded",
+                    spent_tokens=total_tokens,
+                    spent_iters=total_iters,
+                    spent_dur=total_dur,
+                    agent_invoked=True,
+                    spent_prompt_tokens=total_prompt,
+                    spent_completion_tokens=total_comp,
+                    spent_corrections=total_corrections,
+                    spent_tool_calls=total_tools,
+                    spent_tool_calls_by_tool=tools_by_tool,
+                )
+                return False, budget_reason
+
+            retry_ctx = self._make_ctx(
+                stage_name,
+                f"Gate G4 failed. Fix missing/vacuous/failing tests or coverage gaps in tests/:\n{g4.message}",
+                state_extras={
+                    "generate_tests": True,
+                    "repair_tests": True,
+                    "g4_feedback": g4.message,
+                    "g4_details": g4.details,
+                },
+            )
+            retry_outcome: AgentOutcome = tester.run(retry_ctx)
+            om1 = self._outcome_metrics(retry_outcome)
+            total_tokens += om1["tokens"]
+            total_prompt += om1["prompt_tokens"]
+            total_comp += om1["completion_tokens"]
+            total_iters += om1["iterations"]
+            total_corrections += om1["correction_attempts"]
+            total_tools += om1["tool_calls"]
+            for tn, tc in om1["tool_calls_by_tool"].items():
+                tools_by_tool[tn] = tools_by_tool.get(tn, 0) + tc
+            total_dur += om1["duration"]
+
+            retry_report_source = (
+                retry_outcome.artifacts.get("test_report")
+                or (self.store.artifacts_dir / "test_report.json")
+            )
+            g4 = evaluate_gate_g4(
+                retry_report_source,
+                min_coverage=self.config.min_test_coverage,
+                project_dir=self.store.project_dir,
+                artifacts_dir=self.store.artifacts_dir,
+            )
 
         self.state.mark_stage_completed(
             stage_name=stage_name,
-            tokens=outcome.tokens,
-            iterations=outcome.iterations,
-            duration=outcome.duration,
+            tokens=total_tokens,
+            prompt_tokens=total_prompt,
+            completion_tokens=total_comp,
+            iterations=total_iters,
+            correction_attempts=total_corrections,
+            tool_calls=total_tools,
+            tool_calls_by_tool=tools_by_tool,
+            duration=total_dur,
             gate_name="G4",
             gate_passed=g4.passed,
             gate_message=g4.message,
@@ -542,12 +664,30 @@ class FactoryPipeline:
             return True, None
 
         total_tokens = 0
+        total_prompt = 0
+        total_comp = 0
         total_iters = 0
+        total_corrections = 0
+        total_tools = 0
+        tools_by_tool: dict[str, int] = {}
         total_dur = 0.0
         invoked_in_stage = False
         debugger = create_debugger_agent(model=self.config.model_name)
         tester = create_tester_agent(model=self.config.model_name)
         g4: GateResult | None = None
+
+        def _accum(out: AgentOutcome) -> None:
+            nonlocal total_tokens, total_prompt, total_comp, total_iters, total_corrections, total_tools, total_dur
+            om = self._outcome_metrics(out)
+            total_tokens += om["tokens"]
+            total_prompt += om["prompt_tokens"]
+            total_comp += om["completion_tokens"]
+            total_iters += om["iterations"]
+            total_corrections += om["correction_attempts"]
+            total_tools += om["tool_calls"]
+            for tn, tc in om["tool_calls_by_tool"].items():
+                tools_by_tool[tn] = tools_by_tool.get(tn, 0) + tc
+            total_dur += om["duration"]
 
         for cycle in range(1, self.config.max_debug_cycles + 1):
             # Budget check before running Debugger
@@ -557,15 +697,16 @@ class FactoryPipeline:
                     stage_name, budget_reason or "Budget exceeded",
                     spent_tokens=total_tokens, spent_iters=total_iters, spent_dur=total_dur,
                     agent_invoked=invoked_in_stage,
+                    spent_prompt_tokens=total_prompt, spent_completion_tokens=total_comp,
+                    spent_corrections=total_corrections, spent_tool_calls=total_tools,
+                    spent_tool_calls_by_tool=tools_by_tool,
                 )
                 return False, budget_reason
 
             dbg_ctx = self._make_ctx(stage_name, f"Debug failing tests (cycle {cycle}/{self.config.max_debug_cycles})")
             dbg_outcome: AgentOutcome = debugger.run(dbg_ctx)
             invoked_in_stage = True
-            total_tokens += dbg_outcome.tokens
-            total_iters += dbg_outcome.iterations
-            total_dur += dbg_outcome.duration
+            _accum(dbg_outcome)
 
             # Budget check mid-stage before re-running Tester
             budget_ok, budget_reason = self._check_budget(pending_tokens=total_tokens)
@@ -574,21 +715,27 @@ class FactoryPipeline:
                     stage_name, budget_reason or "Budget exceeded",
                     spent_tokens=total_tokens, spent_iters=total_iters, spent_dur=total_dur,
                     agent_invoked=invoked_in_stage,
+                    spent_prompt_tokens=total_prompt, spent_completion_tokens=total_comp,
+                    spent_corrections=total_corrections, spent_tool_calls=total_tools,
+                    spent_tool_calls_by_tool=tools_by_tool,
                 )
                 return False, budget_reason
 
             tst_ctx = self._make_ctx(
-                "testing",
+                stage_name,
                 f"Re-run tests after debug cycle {cycle}",
                 state_extras={"generate_tests": False},
             )
             tst_outcome: AgentOutcome = tester.run(tst_ctx)
-            total_tokens += tst_outcome.tokens
-            total_iters += tst_outcome.iterations
-            total_dur += tst_outcome.duration
+            _accum(tst_outcome)
 
             report_source = tst_outcome.artifacts.get("test_report") or (self.store.artifacts_dir / "test_report.json")
-            g4 = evaluate_gate_g4(report_source, min_coverage=self.config.min_test_coverage)
+            g4 = evaluate_gate_g4(
+                report_source,
+                min_coverage=self.config.min_test_coverage,
+                project_dir=self.store.project_dir,
+                artifacts_dir=self.store.artifacts_dir,
+            )
             if g4.passed:
                 break
 
@@ -598,7 +745,12 @@ class FactoryPipeline:
                 stage_name=stage_name,
                 error=msg,
                 tokens=total_tokens,
+                prompt_tokens=total_prompt,
+                completion_tokens=total_comp,
                 iterations=total_iters,
+                correction_attempts=total_corrections,
+                tool_calls=total_tools,
+                tool_calls_by_tool=tools_by_tool,
                 duration=total_dur,
                 gate_name="G4",
                 gate_message=msg,
@@ -609,7 +761,12 @@ class FactoryPipeline:
         self.state.mark_stage_completed(
             stage_name=stage_name,
             tokens=total_tokens,
+            prompt_tokens=total_prompt,
+            completion_tokens=total_comp,
             iterations=total_iters,
+            correction_attempts=total_corrections,
+            tool_calls=total_tools,
+            tool_calls_by_tool=tools_by_tool,
             duration=total_dur,
             gate_name="G4",
             gate_passed=True,
@@ -633,12 +790,31 @@ class FactoryPipeline:
         ctx = self._make_ctx(stage_name, "Perform static security and maintainability review")
         review_outcome: AgentOutcome = reviewer.run(ctx)
 
-        total_tokens = review_outcome.tokens
-        total_iters = review_outcome.iterations
-        total_dur = review_outcome.duration
+        om0 = self._outcome_metrics(review_outcome)
+        total_tokens = om0["tokens"]
+        total_prompt = om0["prompt_tokens"]
+        total_comp = om0["completion_tokens"]
+        total_iters = om0["iterations"]
+        total_corrections = om0["correction_attempts"]
+        total_tools = om0["tool_calls"]
+        tools_by_tool: dict[str, int] = dict(om0["tool_calls_by_tool"])
+        total_dur = om0["duration"]
         # ReviewerAgent marks pure static AST review with artifacts["deterministic"]=True;
         # mocked or LLM-backed agent runs report agent_invoked=True regardless of token count.
         invoked_in_stage = not bool(review_outcome.artifacts.get("deterministic", False))
+
+        def _accum_rev(out: AgentOutcome) -> None:
+            nonlocal total_tokens, total_prompt, total_comp, total_iters, total_corrections, total_tools, total_dur
+            om = self._outcome_metrics(out)
+            total_tokens += om["tokens"]
+            total_prompt += om["prompt_tokens"]
+            total_comp += om["completion_tokens"]
+            total_iters += om["iterations"]
+            total_corrections += om["correction_attempts"]
+            total_tools += om["tool_calls"]
+            for tn, tc in om["tool_calls_by_tool"].items():
+                tools_by_tool[tn] = tools_by_tool.get(tn, 0) + tc
+            total_dur += om["duration"]
 
         review_source = review_outcome.artifacts.get("review_report") or (self.store.artifacts_dir / "review.json")
         g5: GateResult = evaluate_gate_g5(review_source)
@@ -658,6 +834,9 @@ class FactoryPipeline:
                     stage_name, budget_reason or "Budget exceeded",
                     spent_tokens=total_tokens, spent_iters=total_iters, spent_dur=total_dur,
                     agent_invoked=invoked_in_stage,
+                    spent_prompt_tokens=total_prompt, spent_completion_tokens=total_comp,
+                    spent_corrections=total_corrections, spent_tool_calls=total_tools,
+                    spent_tool_calls_by_tool=tools_by_tool,
                 )
                 return False, budget_reason
 
@@ -666,17 +845,17 @@ class FactoryPipeline:
             dev_task = (
                 "Fix the following critical security/quality findings in the source code:\n"
                 + "\n".join(
-                    f"- [{f.get('severity', 'critical')}] {f.get('file', '')}: "
+                    f"- [{f.get('severity', 'critical')}] "
+                    f"{f.get('file', '')}{':' + str(f.get('line')) if f.get('line') else ''}: "
                     f"{f.get('description') or f.get('message', '')}"
+                    + (f" (Fix: {f.get('recommendation')})" if f.get("recommendation") else "")
                     for f in critical_details
                 )
             )
-            dev_ctx = self._make_ctx("development", dev_task)
+            dev_ctx = self._make_ctx(stage_name, dev_task)
             dev_outcome: AgentOutcome = dev_agent.run(dev_ctx)
             invoked_in_stage = True
-            total_tokens += dev_outcome.tokens
-            total_iters += dev_outcome.iterations
-            total_dur += dev_outcome.duration
+            _accum_rev(dev_outcome)
 
             # Mid-stage budget check before Tester re-run
             budget_ok, budget_reason = self._check_budget(pending_tokens=total_tokens)
@@ -685,19 +864,20 @@ class FactoryPipeline:
                     stage_name, budget_reason or "Budget exceeded",
                     spent_tokens=total_tokens, spent_iters=total_iters, spent_dur=total_dur,
                     agent_invoked=invoked_in_stage,
+                    spent_prompt_tokens=total_prompt, spent_completion_tokens=total_comp,
+                    spent_corrections=total_corrections, spent_tool_calls=total_tools,
+                    spent_tool_calls_by_tool=tools_by_tool,
                 )
                 return False, budget_reason
 
             tester = create_tester_agent(model=self.config.model_name)
             tester_ctx = self._make_ctx(
-                "testing",
+                stage_name,
                 "Re-run tests after critical-finding fixes",
                 state_extras={"generate_tests": False},
             )
             tester_outcome: AgentOutcome = tester.run(tester_ctx)
-            total_tokens += tester_outcome.tokens
-            total_iters += tester_outcome.iterations
-            total_dur += tester_outcome.duration
+            _accum_rev(tester_outcome)
 
             # Verify Tester re-run didn't break tests if test report exists
             report_source = tester_outcome.artifacts.get("test_report")
@@ -705,6 +885,8 @@ class FactoryPipeline:
                 retest_g4 = evaluate_gate_g4(
                     report_source or (self.store.artifacts_dir / "test_report.json"),
                     min_coverage=self.config.min_test_coverage,
+                    project_dir=self.store.project_dir,
+                    artifacts_dir=self.store.artifacts_dir,
                 )
                 if not retest_g4.passed:
                     err = f"Tester re-run after G5 fix failed: {retest_g4.message}"
@@ -712,7 +894,12 @@ class FactoryPipeline:
                         stage_name=stage_name,
                         error=err,
                         tokens=total_tokens,
+                        prompt_tokens=total_prompt,
+                        completion_tokens=total_comp,
                         iterations=total_iters,
+                        correction_attempts=total_corrections,
+                        tool_calls=total_tools,
+                        tool_calls_by_tool=tools_by_tool,
                         duration=total_dur,
                         gate_name=g5.name,
                         gate_message=err,
@@ -724,9 +911,7 @@ class FactoryPipeline:
             review_outcome2: AgentOutcome = reviewer.run(
                 self._make_ctx(stage_name, "Re-review code after critical-finding fixes")
             )
-            total_tokens += review_outcome2.tokens
-            total_iters += review_outcome2.iterations
-            total_dur += review_outcome2.duration
+            _accum_rev(review_outcome2)
 
             review_source2 = review_outcome2.artifacts.get("review_report") or (self.store.artifacts_dir / "review.json")
             g5 = evaluate_gate_g5(review_source2)
@@ -735,7 +920,12 @@ class FactoryPipeline:
                     stage_name=stage_name,
                     error=g5.message,
                     tokens=total_tokens,
+                    prompt_tokens=total_prompt,
+                    completion_tokens=total_comp,
                     iterations=total_iters,
+                    correction_attempts=total_corrections,
+                    tool_calls=total_tools,
+                    tool_calls_by_tool=tools_by_tool,
                     duration=total_dur,
                     gate_name=g5.name,
                     gate_message=g5.message,
@@ -746,7 +936,12 @@ class FactoryPipeline:
         self.state.mark_stage_completed(
             stage_name=stage_name,
             tokens=total_tokens,
+            prompt_tokens=total_prompt,
+            completion_tokens=total_comp,
             iterations=total_iters,
+            correction_attempts=total_corrections,
+            tool_calls=total_tools,
+            tool_calls_by_tool=tools_by_tool,
             duration=total_dur,
             gate_name=g5.name,
             gate_passed=g5.passed,
@@ -768,27 +963,24 @@ class FactoryPipeline:
         # DocumenterAgent marks deterministic template generation with artifacts["deterministic"]=True;
         # mocked or LLM-backed agent runs report agent_invoked=True regardless of token count.
         invoked = not bool(outcome.artifacts.get("deterministic", False))
+        m = self._outcome_metrics(outcome)
         if not g6.passed:
             self.state.mark_stage_failed(
                 stage_name=stage_name,
                 error=g6.message,
-                tokens=outcome.tokens,
-                iterations=outcome.iterations,
-                duration=outcome.duration,
                 gate_name=g6.name,
                 gate_message=g6.message,
                 agent_invoked=invoked,
+                **m,
             )
             return False, g6.message
 
         self.state.mark_stage_completed(
             stage_name=stage_name,
-            tokens=outcome.tokens,
-            iterations=outcome.iterations,
-            duration=outcome.duration,
             gate_name=g6.name,
             gate_passed=g6.passed,
             gate_message=g6.message,
             agent_invoked=invoked,
+            **m,
         )
         return True, None

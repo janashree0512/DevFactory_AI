@@ -113,9 +113,10 @@ def create_project_zip(project_dir: Path) -> bytes:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         if project_dir.exists():
             for root, _, files in os.walk(project_dir):
+                root_parts = Path(root).parts
+                if any(skip in root_parts for skip in (".ruff_cache", "__pycache__", ".pytest_cache", ".venv", "venv")):
+                    continue
                 for f in files:
-                    if ".ruff_cache" in root or "__pycache__" in root or ".pytest_cache" in root:
-                        continue
                     full_p = Path(root) / f
                     rel_p = full_p.relative_to(project_dir)
                     zf.write(full_p, arcname=str(rel_p))

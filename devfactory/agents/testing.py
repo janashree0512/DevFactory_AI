@@ -19,7 +19,16 @@ from pathlib import Path
 from typing import Any, Union
 
 from config import DEFAULT_MODEL, Config, load_config
-from devfactory.agents.base import AgentContext, AgentSpec, BaseAgent, DevFactoryCodeMateAgent
+from devfactory.agents.base import (
+    AgentContext,
+    AgentSpec,
+    BaseAgent,
+    DevFactoryCodeMateAgent,
+    collect_tool_calls_from_history,
+    compute_honest_duration,
+    merge_tool_counts,
+    safe_metric_int,
+)
 from devfactory.agents.debugging import create_debugger_agent
 from devfactory.artifacts.models import AgentOutcome, TestReport
 from devfactory.artifacts.store import ArtifactStore
@@ -30,7 +39,7 @@ from tools.execution_tool import run_tests
 def create_tester_agent(model: str = DEFAULT_MODEL) -> "TesterAgent":
     """Factory creating a least-privileged Tester Agent."""
     spec = AgentSpec(
-        name="tester",
+        name="TesterAgent",
         system_prompt_path="devfactory/prompts/tester.md",
         allowed_tools=[
             "create_file",
@@ -43,8 +52,8 @@ def create_tester_agent(model: str = DEFAULT_MODEL) -> "TesterAgent":
         ],
         writable_dirs=["tests/"],  # STRICTLY tests/ only! Cannot write to src/
         model=model,
-        max_iterations=10,
-        max_history_messages=12
+        max_iterations=16,
+        max_history_messages=22
     )
     return TesterAgent(spec)
 
@@ -63,7 +72,9 @@ class TesterAgent(BaseAgent):
         agent_config: Config,
         scoped_registry: Any,
         llm_client: Any,
-        event_logger: Any | None = None
+        event_logger: Any | None = None,
+        stage: str = "testing",
+        metrics_acc: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Review tests disputed by Debugger. If legitimate, patch test in tests/.
@@ -104,13 +115,31 @@ class TesterAgent(BaseAgent):
                 llm_client=llm_client,
                 auto_approve=True
             )
-            agent.run(review_task, max_iterations=5)
+            res = agent.run(review_task, max_iterations=5)
+            if metrics_acc is not None:
+                p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
+                c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))
+                t_tok = safe_metric_int(getattr(res, "total_tokens", 0))
+                if t_tok == 0 and (p_tok + c_tok) > 0:
+                    t_tok = p_tok + c_tok
+                metrics_acc["prompt_tokens"] += p_tok
+                metrics_acc["completion_tokens"] += c_tok
+                metrics_acc["tokens"] += t_tok
+                metrics_acc["iterations"] += safe_metric_int(getattr(res, "iterations", 0))
+                tc, tools = collect_tool_calls_from_history(
+                    getattr(res, "action_history", None),
+                    event_logger=event_logger,
+                    stage=stage,
+                    agent_name=self.spec.name,
+                )
+                metrics_acc["tool_calls"] += tc
+                merge_tool_counts(metrics_acc["tool_calls_by_tool"], tools)
             d["status"] = "resolved"
             d["tester_resolution"] = "Reviewed and updated test expectations in tests/."
 
             if event_logger:
                 event_logger.log(
-                    stage="testing",
+                    stage=stage,
                     agent=self.spec.name,
                     event_type="dispute_resolved",
                     details={"test": test_name, "resolution": d["tester_resolution"]}
@@ -158,9 +187,21 @@ class TesterAgent(BaseAgent):
         scoped_registry = self.build_scoped_registry(agent_config)
         system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
         total_tokens = 0
         total_iterations = 0
+        total_tool_calls = 0
+        tool_calls_by_tool: dict[str, int] = {}
 
+        dispute_metrics: dict[str, Any] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "tokens": 0,
+            "iterations": 0,
+            "tool_calls": 0,
+            "tool_calls_by_tool": {},
+        }
         # Review any disputes filed by Debugger
         self.review_disputed_tests(
             project_dir=project_dir,
@@ -168,30 +209,57 @@ class TesterAgent(BaseAgent):
             agent_config=agent_config,
             scoped_registry=scoped_registry,
             llm_client=context.llm_client,
-            event_logger=context.event_logger
+            event_logger=context.event_logger,
+            stage=context.stage,
+            metrics_acc=dispute_metrics,
+        )
+        total_prompt_tokens += dispute_metrics["prompt_tokens"]
+        total_completion_tokens += dispute_metrics["completion_tokens"]
+        total_tokens += dispute_metrics["tokens"]
+        total_iterations += dispute_metrics["iterations"]
+        total_tool_calls += dispute_metrics["tool_calls"]
+        merge_tool_counts(tool_calls_by_tool, dispute_metrics["tool_calls_by_tool"])
+
+        # Check if test files already exist or need generation / Gate G4 repair
+        existing_test_files = list(tests_dir.glob("test_*.py"))
+        g4_feedback = str(context.state.get("g4_feedback", "")).strip()
+        repair_tests = bool(context.state.get("repair_tests", False))
+        generate_tests = context.state.get(
+            "generate_tests",
+            len(existing_test_files) == 0 or repair_tests or bool(g4_feedback),
         )
 
-        # Check if test files already exist or need generation
-        existing_test_files = list(tests_dir.glob("test_*.py"))
-        generate_tests = context.state.get("generate_tests", len(existing_test_files) == 0)
-
-        if generate_tests:
+        if generate_tests or repair_tests or bool(g4_feedback):
             # Load requirements and manifest
             req_file = context.store.artifacts_dir / "requirements.json"
             req_data = json.loads(req_file.read_text(encoding="utf-8")) if req_file.exists() else {}
             man_file = context.store.artifacts_dir / "manifest.json"
             man_data = json.loads(man_file.read_text(encoding="utf-8")) if man_file.exists() else {}
 
+            feedback_block = ""
+            if g4_feedback:
+                feedback_block = (
+                    f"\nPREVIOUS GATE G4 FAILURE FEEDBACK (MUST FIX ALL ITEMS BELOW):\n"
+                    f"{g4_feedback}\n"
+                    f"Existing test files: {[p.name for p in existing_test_files]}\n"
+                    f"Read the existing tests, fix vacuous or missing requirement tests using 'edit_file' or 'create_file', "
+                    f"and ensure >= 80% coverage.\n"
+                )
+
             test_gen_task = (
                 f"Author comprehensive pytest test suites for the project inside 'tests/'.\n\n"
-                f"Requirements Specification:\n{json.dumps(req_data, indent=2)[:3000]}\n\n"
-                f"Design Manifest:\n{json.dumps(man_data, indent=2)[:2000]}\n\n"
+                f"Requirements Specification:\n{json.dumps(req_data, indent=2)[:16000]}\n\n"
+                f"Design Manifest:\n{json.dumps(man_data, indent=2)[:8000]}\n"
+                f"{feedback_block}\n"
                 f"CRITICAL REQUIREMENTS:\n"
-                f"1. You may write ONLY inside 'tests/' using 'create_file' (e.g. 'tests/test_api.py').\n"
-                f"2. Every test function name or docstring MUST explicitly include the requirement ID (e.g., test_r001_add_book).\n"
-                f"3. Verify both happy paths and edge cases.\n"
-                f"4. Tests must import from src/ and execute cleanly under pytest.\n"
-                f"5. Immediately call 'create_file' with the test implementation."
+                f"1. You may write ONLY inside 'tests/' using 'create_file' or 'edit_file' (e.g. 'tests/test_api.py').\n"
+                f"2. For API projects, test endpoints end-to-end with FastAPI TestClient(app) imported from src.main.\n"
+                f"3. Name every test test_rXXX_<what> AND include [R-XXX] in its docstring.\n"
+                f"4. Write >= 1 test per acceptance criterion translating Given/When/Then literally, "
+                f"plus at least one negative test per requirement (401, 404, 422).\n"
+                f"5. Assert concrete behaviors/status codes/values — NEVER write vacuous assertions "
+                f"(isinstance-only, is-not-None-only, or missing assert).\n"
+                f"6. Immediately call 'create_file' or 'edit_file' with the test implementation."
             )
 
             test_agent = DevFactoryCodeMateAgent(
@@ -203,17 +271,42 @@ class TesterAgent(BaseAgent):
             )
 
             res = test_agent.run(test_gen_task, max_iterations=self.spec.max_iterations)
-            total_tokens += res.total_tokens
-            total_iterations += res.iterations
+            p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
+            c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))
+            t_tok = safe_metric_int(getattr(res, "total_tokens", 0))
+            if t_tok == 0 and (p_tok + c_tok) > 0:
+                t_tok = p_tok + c_tok
+            total_prompt_tokens += p_tok
+            total_completion_tokens += c_tok
+            total_tokens += t_tok
+            total_iterations += safe_metric_int(getattr(res, "iterations", 0))
+            tc, tools = collect_tool_calls_from_history(
+                getattr(res, "action_history", None),
+                event_logger=context.event_logger,
+                stage=context.stage,
+                agent_name=self.spec.name,
+            )
+            total_tool_calls += tc
+            merge_tool_counts(tool_calls_by_tool, tools)
 
         # Execute tests with coverage
         test_res = run_tests(
             path="tests",
             approved=True,
+            timeout=60,
             config=agent_config,
             coverage=True,
             cov_path="src"
         )
+        total_tool_calls += 1
+        tool_calls_by_tool["run_tests"] = tool_calls_by_tool.get("run_tests", 0) + 1
+        if context.event_logger:
+            context.event_logger.log(
+                stage=context.stage,
+                agent=self.spec.name,
+                event_type="tool_call",
+                details={"tool": "run_tests", "success": bool(test_res.get("success", False))},
+            )
 
         # Build TestReport dataclass
         report = TestReport(
@@ -228,30 +321,43 @@ class TesterAgent(BaseAgent):
         # Save test_report.json artifact
         context.store.save_json("test_report.json", report.to_dict())
 
-        elapsed = time.perf_counter() - start_time
+        duration = compute_honest_duration(start_time, total_tokens)
 
         if context.event_logger:
             context.event_logger.log(
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="test_run_complete",
-                details=report.to_dict()
+                details={
+                    **report.to_dict(),
+                    "prompt_tokens": total_prompt_tokens,
+                    "completion_tokens": total_completion_tokens,
+                    "tokens": total_tokens,
+                    "iterations": total_iterations,
+                    "tool_calls": total_tool_calls,
+                    "tool_calls_by_tool": dict(tool_calls_by_tool),
+                    "duration": duration,
+                }
             )
 
         return AgentOutcome(
             success=(report.failed == 0 and report.total > 0),
             artifacts={"test_report": report.to_dict()},
             tokens=total_tokens,
+            prompt_tokens=total_prompt_tokens,
+            completion_tokens=total_completion_tokens,
             iterations=total_iterations,
             correction_attempts=0,
-            duration=round(elapsed, 2)
+            tool_calls=total_tool_calls,
+            tool_calls_by_tool=dict(tool_calls_by_tool),
+            duration=duration
         )
 
 
 def run_test_debug_loop(
     ctx: Union[AgentContext, dict[str, Any]],
     max_cycles: int = 3,
-    min_coverage: float = 70.0
+    min_coverage: float = 80.0
 ) -> dict[str, Any]:
     """
     Feedback loop: Tester -> Debugger, running up to max_cycles (default 3).
@@ -337,7 +443,12 @@ def run_test_debug_loop(
         total_iterations += debug_outcome.iterations
 
     # Gate G4 Evaluation
-    g4_result: GateResult = evaluate_gate_g4(final_report, min_coverage=min_coverage)
+    g4_result: GateResult = evaluate_gate_g4(
+        final_report,
+        min_coverage=min_coverage,
+        project_dir=context.store.project_dir,
+        artifacts_dir=context.store.artifacts_dir,
+    )
 
     # Load any recorded disputes
     disputes_file = context.store.artifacts_dir / "disputes.json"

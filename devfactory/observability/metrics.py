@@ -129,7 +129,7 @@ class RunMetrics:
             "total_prompt_tokens": self.total_prompt_tokens,
             "total_completion_tokens": self.total_completion_tokens,
             "total_tokens": self.total_tokens,
-            "total_duration": round(self.total_duration, 3),
+            "total_duration": round(self.total_duration, 4),
             "total_iterations": self.total_iterations,
             "total_correction_attempts": self.total_correction_attempts,
             "total_tool_calls": self.total_tool_calls,
@@ -147,7 +147,8 @@ def collect_run_metrics(
     base_dir: Union[str, Path] | None = None,
 ) -> RunMetrics:
     """
-    Aggregate metrics from both events.jsonl and state.json for the specified run.
+    Aggregate metrics from state.json (single source of truth) and events.jsonl
+    for the specified run. Only canonical STAGES appear; pseudo-stages are ignored.
     """
     if store is not None:
         run_dir = store.base_dir / run_id
@@ -159,31 +160,37 @@ def collect_run_metrics(
     events_file = run_dir / "events.jsonl"
     state_file = run_dir / "state.json"
 
-    # Initialise only the 7 canonical stages (removes phantom entries)
+    # Initialise only the 7 canonical stages (removes pseudo/phantom entries)
     stages: dict[str, StageMetrics] = {
         stg: StageMetrics(stage=stg, agent=STAGE_AGENT_MAP.get(stg, "agent"))
         for stg in STAGES
     }
-    agents: dict[str, AgentMetrics] = {}
 
-    def get_or_create_stage(stage_name: str, agent_name: str = "") -> StageMetrics:
-        if stage_name not in stages:
-            resolved_agent = agent_name or STAGE_AGENT_MAP.get(stage_name, "agent")
-            stages[stage_name] = StageMetrics(stage=stage_name, agent=resolved_agent)
-        elif agent_name and not stages[stage_name].agent:
-            stages[stage_name].agent = agent_name
-        return stages[stage_name]
+    # 1. Parse events.jsonl strictly for canonical stages into per-stage event accumulators
+    ev_acc: dict[str, dict[str, Any]] = {
+        stg: {
+            "seen": False,
+            "tool_calls": 0,
+            "tool_calls_by_tool": {},
+            "finish_tool_calls": 0,
+            "finish_tool_calls_by_tool": {},
+            "corrections": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "iterations": 0,
+            "duration": 0.0,
+            "errors": 0,
+            "has_developer_finish": False,
+            "file_finish_prompt": 0,
+            "file_finish_comp": 0,
+            "file_finish_tokens": 0,
+            "file_finish_iters": 0,
+            "file_finish_dur": 0.0,
+        }
+        for stg in STAGES
+    }
 
-    def get_or_create_agent(agent_name: str) -> AgentMetrics:
-        if agent_name not in agents:
-            agents[agent_name] = AgentMetrics(agent=agent_name)
-        return agents[agent_name]
-
-    # 1. Initialise only canonical stages so phantom stages never appear
-    for stg_name in STAGES:
-        get_or_create_stage(stg_name, STAGE_AGENT_MAP.get(stg_name, "agent"))
-
-    # 2. Process events.jsonl (skip events whose stage is not canonical)
     if events_file.exists():
         with open(events_file, encoding="utf-8") as f:
             for line in f:
@@ -196,124 +203,178 @@ def collect_run_metrics(
                     continue
 
                 stg = str(event.get("stage", "")).strip()
-                # Skip orchestrator-internal / phantom stages
                 if stg not in STAGES:
                     continue
 
-                ag = str(event.get("agent", "")).strip() or STAGE_AGENT_MAP.get(stg, "agent")
                 ev_type = str(event.get("event_type", "")).strip()
                 details = event.get("details", {}) or {}
+                acc = ev_acc[stg]
+                acc["seen"] = True
 
-                sm = get_or_create_stage(stg, ag)
-                am = get_or_create_agent(ag)
-                if stg not in am.stages:
-                    am.stages.append(stg)
-
-                # Tool call counting
                 if ev_type in {"tool_call", "tool_executed", "tool_execution"}:
                     tool_name = details.get("tool_name") or details.get("tool") or "unknown_tool"
-                    sm.tool_calls += 1
-                    sm.tool_calls_by_tool[tool_name] = sm.tool_calls_by_tool.get(tool_name, 0) + 1
-                    am.tool_calls += 1
-                    am.tool_calls_by_tool[tool_name] = am.tool_calls_by_tool.get(tool_name, 0) + 1
+                    acc["tool_calls"] += 1
+                    tmap = acc["tool_calls_by_tool"]
+                    tmap[tool_name] = tmap.get(tool_name, 0) + 1
 
-                # Correction attempts
                 if ev_type in CORRECTION_EVENT_TYPES:
-                    sm.correction_attempts += 1
-                    am.correction_attempts += 1
-
-                # Token and iteration accumulations from completion events
-                p_tokens = int(details.get("prompt_tokens", 0))
-                c_tokens = int(details.get("completion_tokens", 0))
-                t_tokens = int(details.get("tokens", 0))
-                iters = int(details.get("iterations", 0))
-                dur = float(details.get("duration", 0.0))
-
-                if t_tokens > 0:
-                    if p_tokens == 0 and c_tokens == 0:
-                        sm.total_tokens += t_tokens
-                        am.total_tokens += t_tokens
-                    else:
-                        sm.prompt_tokens += p_tokens
-                        sm.completion_tokens += c_tokens
-                        sm.total_tokens += (p_tokens + c_tokens)
-                        am.prompt_tokens += p_tokens
-                        am.completion_tokens += c_tokens
-                        am.total_tokens += (p_tokens + c_tokens)
-
-                if iters > 0:
-                    sm.iterations += iters
-                    am.iterations += iters
-
-                if dur > 0.0:
-                    sm.duration += dur
-                    am.duration += dur
+                    acc["corrections"] += 1
 
                 if details.get("error"):
-                    am.errors += 1
+                    acc["errors"] += 1
 
-    # 3. Enrich and reconcile with state.json (single source of truth for status/gates)
+                p_tokens = int(details.get("prompt_tokens", 0)) if isinstance(details.get("prompt_tokens"), (int, float)) else 0
+                c_tokens = int(details.get("completion_tokens", 0)) if isinstance(details.get("completion_tokens"), (int, float)) else 0
+                t_tokens = int(details.get("tokens", 0)) if isinstance(details.get("tokens"), (int, float)) else 0
+                iters = int(details.get("iterations", 0)) if isinstance(details.get("iterations"), (int, float)) else 0
+                dur = float(details.get("duration", 0.0)) if isinstance(details.get("duration"), (int, float)) else 0.0
+                fin_tc = int(details.get("tool_calls", 0)) if isinstance(details.get("tool_calls"), (int, float)) else 0
+                fin_tmap = details.get("tool_calls_by_tool") if isinstance(details.get("tool_calls_by_tool"), dict) else {}
+
+                if ev_type == "file_finish":
+                    acc["file_finish_prompt"] += p_tokens
+                    acc["file_finish_comp"] += c_tokens
+                    acc["file_finish_tokens"] += t_tokens if t_tokens > 0 else (p_tokens + c_tokens)
+                    acc["file_finish_iters"] += iters
+                    acc["file_finish_dur"] += dur
+                    continue
+
+                if ev_type == "developer_finish":
+                    acc["has_developer_finish"] = True
+
+                if ev_type in {"agent_finish", "developer_finish", "test_run_complete", "debugger_finish", "review_finish", "documenter_finish"}:
+                    if fin_tc > 0:
+                        acc["finish_tool_calls"] += fin_tc
+                    for tn, tv in fin_tmap.items():
+                        acc["finish_tool_calls_by_tool"][tn] = acc["finish_tool_calls_by_tool"].get(tn, 0) + int(tv)
+
+                if t_tokens > 0 or (p_tokens + c_tokens) > 0:
+                    acc["prompt_tokens"] += p_tokens
+                    acc["completion_tokens"] += c_tokens
+                    acc["total_tokens"] += t_tokens if t_tokens > 0 else (p_tokens + c_tokens)
+
+                if iters > 0:
+                    acc["iterations"] += iters
+                if dur > 0.0:
+                    acc["duration"] += dur
+
+    # Finalize event-based fallback totals (use file_finish only if developer_finish absent)
+    for stg in STAGES:
+        acc = ev_acc[stg]
+        if not acc["has_developer_finish"] and acc["file_finish_tokens"] > 0:
+            acc["prompt_tokens"] += acc["file_finish_prompt"]
+            acc["completion_tokens"] += acc["file_finish_comp"]
+            acc["total_tokens"] += acc["file_finish_tokens"]
+            acc["iterations"] += acc["file_finish_iters"]
+            acc["duration"] += acc["file_finish_dur"]
+        if acc["tool_calls"] == 0 and acc["finish_tool_calls"] > 0:
+            acc["tool_calls"] = acc["finish_tool_calls"]
+            acc["tool_calls_by_tool"] = dict(acc["finish_tool_calls_by_tool"])
+
+    # 2. Reconcile with state.json (single source of truth when present)
     run_idea = ""
     run_status = "unknown"
-    state_total_tokens = 0
-    state_total_duration = 0.0
-    state_total_iterations = 0
+    has_state_file = False
 
     if state_file.exists():
         try:
             with open(state_file, encoding="utf-8") as f:
                 state_data = json.load(f)
+            has_state_file = True
             run_idea = state_data.get("idea", "")
             run_status = state_data.get("status", "unknown")
-            state_total_tokens = int(state_data.get("total_tokens", 0))
-            state_total_duration = float(state_data.get("total_duration", 0.0))
-            state_total_iterations = int(state_data.get("total_iterations", 0))
 
             state_stages = state_data.get("stages", {})
-            for stg_key, sdata in state_stages.items():
-                # Only reconcile canonical stages
-                if stg_key not in STAGES:
+            for stg_key in STAGES:
+                acc = ev_acc[stg_key]
+                sm = stages[stg_key]
+                sdata = state_stages.get(stg_key)
+                if not isinstance(sdata, dict):
+                    # Legacy state.json missing canonical stage -> enrich tool_calls/corrections only if events exist
+                    sm.tool_calls = acc["tool_calls"]
+                    sm.tool_calls_by_tool = dict(acc["tool_calls_by_tool"])
+                    sm.correction_attempts = acc["corrections"]
                     continue
-                sm = get_or_create_stage(stg_key)
+
                 sm.status = sdata.get("status", sm.status)
-                sm.attempts = max(sm.attempts, int(sdata.get("attempts", 1)))
+                sm.attempts = int(sdata.get("attempts", 0))
                 sm.gate_name = sdata.get("gate_name") or sm.gate_name
                 sm.gate_passed = sdata.get("gate_passed")
                 sm.gate_message = sdata.get("gate_message") or sm.gate_message
                 sm.error = sdata.get("error") or sm.error
-                st_tokens = int(sdata.get("tokens", 0))
-                if st_tokens > sm.total_tokens:
-                    sm.total_tokens = st_tokens
-
-                # Pull honesty fields directly from state.json (never infer from tokens)
                 sm.agent_invoked = bool(sdata.get("agent_invoked", False))
                 sm.reused = bool(sdata.get("reused", False))
 
-                st_iters = int(sdata.get("iterations", 0))
-                if st_iters > sm.iterations:
-                    sm.iterations = st_iters
+                # Stage totals from state.json (single source of truth)
+                sm.total_tokens = int(sdata.get("tokens", 0))
+                sm.iterations = int(sdata.get("iterations", 0))
+                sm.duration = round(float(sdata.get("duration", 0.0)), 4)
 
-                st_dur = float(sdata.get("duration", 0.0))
-                if st_dur > sm.duration:
-                    sm.duration = st_dur
-
-                ag_name = sm.agent or STAGE_AGENT_MAP.get(stg_key, "agent")
-                am = get_or_create_agent(ag_name)
-                if sm.total_tokens > am.total_tokens:
-                    am.total_tokens = sm.total_tokens
-                if sm.iterations > am.iterations:
-                    am.iterations = sm.iterations
-                if sm.duration > am.duration:
-                    am.duration = sm.duration
+                sm.prompt_tokens = int(sdata["prompt_tokens"]) if "prompt_tokens" in sdata else acc["prompt_tokens"]
+                sm.completion_tokens = int(sdata["completion_tokens"]) if "completion_tokens" in sdata else acc["completion_tokens"]
+                sm.correction_attempts = (
+                    int(sdata["correction_attempts"]) if "correction_attempts" in sdata else acc["corrections"]
+                )
+                if "tool_calls" in sdata:
+                    sm.tool_calls = int(sdata["tool_calls"])
+                    sm.tool_calls_by_tool = dict(sdata.get("tool_calls_by_tool", {}))
+                else:
+                    sm.tool_calls = acc["tool_calls"]
+                    sm.tool_calls_by_tool = dict(acc["tool_calls_by_tool"])
         except Exception:
-            pass
+            has_state_file = False
 
-    # 3. Calculate Totals
+    if not has_state_file:
+        for stg_key in STAGES:
+            acc = ev_acc[stg_key]
+            sm = stages[stg_key]
+            sm.prompt_tokens = acc["prompt_tokens"]
+            sm.completion_tokens = acc["completion_tokens"]
+            sm.total_tokens = acc["total_tokens"]
+            sm.iterations = acc["iterations"]
+            sm.correction_attempts = acc["corrections"]
+            sm.tool_calls = acc["tool_calls"]
+            sm.tool_calls_by_tool = dict(acc["tool_calls_by_tool"])
+            sm.duration = round(acc["duration"], 4)
+
+    # 3. Build canonical per-agent breakdown directly from canonical stages
+    agents: dict[str, AgentMetrics] = {}
+    for stg_key in STAGES:
+        sm = stages[stg_key]
+        acc = ev_acc[stg_key]
+        if (
+            sm.agent_invoked
+            or sm.total_tokens > 0
+            or sm.iterations > 0
+            or sm.tool_calls > 0
+            or sm.correction_attempts > 0
+            or sm.duration > 0.0
+            or sm.status in {"completed", "failed"}
+            or acc["seen"]
+        ):
+            ag_name = sm.agent or STAGE_AGENT_MAP.get(stg_key, "agent")
+            if ag_name not in agents:
+                agents[ag_name] = AgentMetrics(agent=ag_name)
+            am = agents[ag_name]
+            if stg_key not in am.stages:
+                am.stages.append(stg_key)
+            am.prompt_tokens += sm.prompt_tokens
+            am.completion_tokens += sm.completion_tokens
+            am.total_tokens += sm.total_tokens
+            am.duration = round(am.duration + sm.duration, 4)
+            am.iterations += sm.iterations
+            am.correction_attempts += sm.correction_attempts
+            am.tool_calls += sm.tool_calls
+            for tn, tv in sm.tool_calls_by_tool.items():
+                am.tool_calls_by_tool[tn] = am.tool_calls_by_tool.get(tn, 0) + tv
+            am.errors += acc["errors"]
+
+    # 4. Calculate run totals strictly as sums over canonical stages (equal to state.json totals)
     total_prompt = sum(s.prompt_tokens for s in stages.values())
     total_comp = sum(s.completion_tokens for s in stages.values())
-    total_toks = max(sum(s.total_tokens for s in stages.values()), state_total_tokens)
-    total_dur = max(sum(s.duration for s in stages.values()), state_total_duration)
-    total_iters = max(sum(s.iterations for s in stages.values()), state_total_iterations)
+    total_toks = sum(s.total_tokens for s in stages.values())
+    total_dur = round(sum(s.duration for s in stages.values()), 4)
+    total_iters = sum(s.iterations for s in stages.values())
     total_corrections = sum(s.correction_attempts for s in stages.values())
     total_tools = sum(s.tool_calls for s in stages.values())
 
@@ -324,7 +385,7 @@ def collect_run_metrics(
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_comp,
         total_tokens=total_toks,
-        total_duration=round(total_dur, 3),
+        total_duration=total_dur,
         total_iterations=total_iters,
         total_correction_attempts=total_corrections,
         total_tool_calls=total_tools,

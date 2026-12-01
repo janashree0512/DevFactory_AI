@@ -245,8 +245,12 @@ class AgentOutcome:
     success: bool
     artifacts: dict[str, Any] = field(default_factory=dict)
     tokens: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     iterations: int = 0
     correction_attempts: int = 0
+    tool_calls: int = 0
+    tool_calls_by_tool: dict[str, int] = field(default_factory=dict)
     duration: float = 0.0
     error: str | None = None
     per_file_metrics: dict[str, Any] = field(default_factory=dict)
@@ -256,8 +260,12 @@ class AgentOutcome:
             "success": self.success,
             "artifacts": self.artifacts,
             "tokens": self.tokens,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
             "iterations": self.iterations,
             "correction_attempts": self.correction_attempts,
+            "tool_calls": self.tool_calls,
+            "tool_calls_by_tool": dict(self.tool_calls_by_tool),
             "duration": self.duration,
             "error": self.error,
             "per_file_metrics": self.per_file_metrics
@@ -269,8 +277,12 @@ class AgentOutcome:
             success=bool(data.get("success", False)),
             artifacts=dict(data.get("artifacts", {})),
             tokens=int(data.get("tokens", 0)),
+            prompt_tokens=int(data.get("prompt_tokens", 0)),
+            completion_tokens=int(data.get("completion_tokens", 0)),
             iterations=int(data.get("iterations", 0)),
             correction_attempts=int(data.get("correction_attempts", 0)),
+            tool_calls=int(data.get("tool_calls", 0)),
+            tool_calls_by_tool=dict(data.get("tool_calls_by_tool", {})),
             duration=float(data.get("duration", 0.0)),
             error=data.get("error"),
             per_file_metrics=dict(data.get("per_file_metrics", {}))

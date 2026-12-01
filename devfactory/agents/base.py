@@ -26,6 +26,62 @@ from tools.file_tools import create_file, delete_file, edit_file, read_file, res
 from tools.tool_registry import ToolRegistry, create_default_registry
 
 
+def safe_metric_int(val: Any) -> int:
+    """Safely convert numeric telemetry values to int (ignoring mocks/booleans)."""
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return int(val)
+    return 0
+
+
+def collect_tool_calls_from_history(
+    action_history: Any,
+    event_logger: Any | None = None,
+    stage: str = "general",
+    agent_name: str = "agent",
+) -> Tuple[int, Dict[str, int]]:
+    """
+    Extract total tool calls and per-tool counts from an AgentResult.action_history,
+    logging a structured tool_call event for each recorded action.
+    """
+    count = 0
+    by_tool: Dict[str, int] = {}
+    if not isinstance(action_history, list):
+        return 0, {}
+    for rec in action_history:
+        tname = getattr(rec, "tool_name", None)
+        if not isinstance(tname, str) or not tname:
+            continue
+        count += 1
+        by_tool[tname] = by_tool.get(tname, 0) + 1
+        if event_logger:
+            event_logger.log(
+                stage=stage,
+                agent=agent_name,
+                event_type="tool_call",
+                details={
+                    "tool": tname,
+                    "success": bool(getattr(rec, "success", True)),
+                },
+            )
+    return count, by_tool
+
+
+def merge_tool_counts(dst: Dict[str, int], src: Dict[str, int]) -> None:
+    """Merge tool call counts from src into dst in place."""
+    for name, cnt in src.items():
+        dst[name] = dst.get(name, 0) + int(cnt)
+
+
+def compute_honest_duration(start_time: float, tokens: int = 0) -> float:
+    """Compute elapsed wall time in seconds; avoid rounding positive token work to 0.0."""
+    dur = round(time.perf_counter() - start_time, 4)
+    if tokens > 0 and dur <= 0.0:
+        return 0.0001
+    return dur
+
+
 def check_path_writable(
     filename: str,
     workspace_dir: Path,
@@ -287,7 +343,10 @@ class BaseAgent:
                                     final_response=json.dumps(f_data),
                                     iterations=agent.state.current_iteration if agent.state else 1,
                                     max_iterations=self.spec.max_iterations,
-                                    error=None
+                                    termination_reason="recovered_from_artifact",
+                                    total_prompt_tokens=agent.state.total_prompt_tokens if agent.state else 0,
+                                    total_completion_tokens=agent.state.total_completion_tokens if agent.state else 0,
+                                    total_tokens=agent.state.total_tokens if agent.state else 0,
                                 )
                                 recovered = True
                                 break
@@ -296,9 +355,21 @@ class BaseAgent:
             if not recovered:
                 raise
 
-        total_tokens = result.total_tokens
-        total_iterations = result.iterations
-        total_corrections = result.correction_attempts
+        total_prompt_tokens = safe_metric_int(getattr(result, "total_prompt_tokens", 0))
+        total_completion_tokens = safe_metric_int(getattr(result, "total_completion_tokens", 0))
+        total_tokens = safe_metric_int(getattr(result, "total_tokens", 0))
+        if total_tokens == 0 and (total_prompt_tokens + total_completion_tokens) > 0:
+            total_tokens = total_prompt_tokens + total_completion_tokens
+        total_iterations = safe_metric_int(getattr(result, "iterations", 0))
+        total_corrections = safe_metric_int(getattr(result, "correction_attempts", 0))
+        tool_calls_by_tool: Dict[str, int] = {}
+        total_tool_calls, first_tools = collect_tool_calls_from_history(
+            getattr(result, "action_history", None),
+            event_logger=context.event_logger,
+            stage=context.stage,
+            agent_name=self.spec.name,
+        )
+        merge_tool_counts(tool_calls_by_tool, first_tools)
         artifacts_dict: Dict[str, Any] = {}
         error_msg: Optional[str] = None
 
@@ -356,9 +427,24 @@ class BaseAgent:
                     )
 
                 repair_result = agent.run(repair_prompt, max_iterations=self.spec.max_iterations)
-                total_tokens += repair_result.total_tokens
-                total_iterations += repair_result.iterations
+                r_prompt = safe_metric_int(getattr(repair_result, "total_prompt_tokens", 0))
+                r_comp = safe_metric_int(getattr(repair_result, "total_completion_tokens", 0))
+                r_toks = safe_metric_int(getattr(repair_result, "total_tokens", 0))
+                if r_toks == 0 and (r_prompt + r_comp) > 0:
+                    r_toks = r_prompt + r_comp
+                total_prompt_tokens += r_prompt
+                total_completion_tokens += r_comp
+                total_tokens += r_toks
+                total_iterations += safe_metric_int(getattr(repair_result, "iterations", 0))
                 total_corrections += 1
+                r_tc, r_tools = collect_tool_calls_from_history(
+                    getattr(repair_result, "action_history", None),
+                    event_logger=context.event_logger,
+                    stage=context.stage,
+                    agent_name=self.spec.name,
+                )
+                total_tool_calls += r_tc
+                merge_tool_counts(tool_calls_by_tool, r_tools)
 
                 is_valid_repair, val_err_repair, data_repair = self._extract_and_validate(
                     repair_result.final_response,
@@ -387,7 +473,7 @@ class BaseAgent:
         else:
             artifacts_dict["response"] = result.final_response
 
-        duration = round(time.perf_counter() - start_time, 4)
+        duration = compute_honest_duration(start_time, total_tokens)
         success = (error_msg is None) and (result.success or bool(artifacts_dict))
 
         if context.event_logger:
@@ -397,8 +483,12 @@ class BaseAgent:
                 event_type="agent_finish",
                 details={
                     "success": success,
+                    "prompt_tokens": total_prompt_tokens,
+                    "completion_tokens": total_completion_tokens,
                     "tokens": total_tokens,
                     "iterations": total_iterations,
+                    "tool_calls": total_tool_calls,
+                    "tool_calls_by_tool": dict(tool_calls_by_tool),
                     "duration": duration,
                     "error": error_msg
                 }
@@ -408,8 +498,12 @@ class BaseAgent:
             success=success,
             artifacts=artifacts_dict,
             tokens=total_tokens,
+            prompt_tokens=total_prompt_tokens,
+            completion_tokens=total_completion_tokens,
             iterations=total_iterations,
             correction_attempts=total_corrections,
+            tool_calls=total_tool_calls,
+            tool_calls_by_tool=dict(tool_calls_by_tool),
             duration=duration,
             error=error_msg
         )

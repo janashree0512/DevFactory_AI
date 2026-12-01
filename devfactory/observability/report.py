@@ -18,6 +18,13 @@ from devfactory.observability.redaction import redact_secrets
 from devfactory.orchestrator.state import STAGES
 
 
+def _fmt_dur(dur: float) -> str:
+    """Format duration cleanly without truncating sub-10ms non-zero durations to 0.00s."""
+    if 0.0 < dur < 0.01:
+        return f"{dur:.4f}s"
+    return f"{dur:.2f}s"
+
+
 def generate_run_report(
     run_id: str,
     store: ArtifactStore | None = None,
@@ -42,7 +49,7 @@ def generate_run_report(
     # 1. Product idea & overview
     idea = metrics.idea or "DevFactory AI Generated Software Project"
     status_str = metrics.status.upper()
-    dur_str = f"{metrics.total_duration:.2f}s"
+    dur_str = _fmt_dur(metrics.total_duration)
 
     lines: list[str] = []
     lines.append(f"# DevFactory AI - Run Report: `{run_id}`")
@@ -89,7 +96,7 @@ def generate_run_report(
 
         invoked_label = "yes" if sm.agent_invoked else ("reused" if sm.reused else "no")
         lines.append(
-            f"| `{stg_name}` | {sm.agent} | {status_label} | {invoked_label} | {sm.duration:.2f}s | {gate_display} | {sm.attempts} |"
+            f"| `{stg_name}` | {sm.agent} | {status_label} | {invoked_label} | {_fmt_dur(sm.duration)} | {gate_display} | {sm.attempts} |"
         )
     lines.append("")
 
@@ -103,10 +110,10 @@ def generate_run_report(
         if sm is None:
             continue
         lines.append(
-            f"| `{stg_name}` ({sm.agent}) | {sm.prompt_tokens} | {sm.completion_tokens} | {sm.total_tokens} | {sm.duration:.2f}s | {sm.iterations} | {sm.correction_attempts} | {sm.tool_calls} |"
+            f"| `{stg_name}` ({sm.agent}) | {sm.prompt_tokens} | {sm.completion_tokens} | {sm.total_tokens} | {_fmt_dur(sm.duration)} | {sm.iterations} | {sm.correction_attempts} | {sm.tool_calls} |"
         )
     lines.append(
-        f"| **TOTAL** | **{metrics.total_prompt_tokens}** | **{metrics.total_completion_tokens}** | **{metrics.total_tokens}** | **{metrics.total_duration:.2f}s** | **{metrics.total_iterations}** | **{metrics.total_correction_attempts}** | **{metrics.total_tool_calls}** |"
+        f"| **TOTAL** | **{metrics.total_prompt_tokens}** | **{metrics.total_completion_tokens}** | **{metrics.total_tokens}** | **{_fmt_dur(metrics.total_duration)}** | **{metrics.total_iterations}** | **{metrics.total_correction_attempts}** | **{metrics.total_tool_calls}** |"
     )
     lines.append("")
 
@@ -120,7 +127,7 @@ def generate_run_report(
         ("G1", "Requirements Completeness", "requirements"),
         ("G2", "Architecture Design & Manifest", "design"),
         ("G3", "Code Compilation & Ruff Lint", "development"),
-        ("G4", "Pytest Suite & Coverage (>=70%)", "debugging"),
+        ("G4", "Pytest Suite & Coverage (>=80%)", "debugging"),
         ("G5", "Static Security & Review", "review"),
         ("G6", "Project Documentation", "documentation"),
     ]
@@ -230,7 +237,8 @@ def generate_run_report(
                 lines.append("| :--- | :--- | :--- | :--- |")
                 for fn in findings:
                     sev = str(fn.get("severity", "minor")).upper()
-                    lines.append(f"| `{fn.get('file')}` | {fn.get('line', '-')} | `{sev}` | {fn.get('message', '')} |")
+                    desc = str(fn.get("description") or fn.get("message") or "").replace("|", "/")
+                    lines.append(f"| `{fn.get('file')}` | {fn.get('line', '-')} | `{sev}` | {desc} |")
             else:
                 lines.append("No security or maintainability issues identified. Clean code review scan.")
         except Exception as exc:
@@ -270,14 +278,21 @@ def generate_run_report(
         except Exception:
             pass
 
-    # Check review criticals
+    # Check review criticals & majors (known issues)
     if review_json_file.exists():
         try:
             with open(review_json_file, encoding="utf-8") as f:
                 rev_data = json.load(f)
             for fn in rev_data.get("findings", []):
-                if str(fn.get("severity")).lower() in {"critical", "major"}:
-                    issues.append(f"**Review Finding ({fn.get('severity').upper()})** in `{fn.get('file')}`: {fn.get('message')}")
+                sev_raw = str(fn.get("severity", "")).lower()
+                if sev_raw in {"critical", "major"}:
+                    loc = f"{fn.get('file')}:{fn.get('line')}" if fn.get("line") else str(fn.get("file") or "-")
+                    desc = fn.get("description") or fn.get("message") or ""
+                    rec = fn.get("recommendation")
+                    entry = f"**Review Finding ({sev_raw.upper()})** at `{loc}`: {desc}"
+                    if rec:
+                        entry += f" _(Recommendation: {rec})_"
+                    issues.append(entry)
         except Exception:
             pass
 

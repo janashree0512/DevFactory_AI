@@ -140,6 +140,15 @@ class ToolExecutionRecord:
     success: bool
 
 
+def _safe_token_int(val: Any) -> int:
+    """Safely convert numeric token counts to int (ignoring mocks/booleans)."""
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return int(val)
+    return 0
+
+
 class AgentExecutionState:
     """Tracks state and telemetry across iterations of a task."""
     def __init__(self, task: str, max_iterations: int):
@@ -151,6 +160,11 @@ class AgentExecutionState:
         self.error_count = 0
         self.plan: list[str] = []
         self.action_logs: list[dict[str, Any]] = []
+        self.total_prompt_tokens: int = 0
+        self.total_completion_tokens: int = 0
+        self.total_tokens: int = 0
+        self.tool_calls: int = 0
+        self.tool_calls_by_tool: dict[str, int] = {}
 
     def set_plan(self, steps: list[str]) -> None:
         """Store or update the numbered task plan."""
@@ -426,9 +440,18 @@ class CodeMateAgent:
             )
 
             # Track token usage metrics
-            total_prompt_tokens += llm_response.prompt_tokens
-            total_completion_tokens += llm_response.completion_tokens
-            total_tokens += llm_response.total_tokens
+            p_tok = _safe_token_int(getattr(llm_response, "prompt_tokens", 0))
+            c_tok = _safe_token_int(getattr(llm_response, "completion_tokens", 0))
+            t_tok = _safe_token_int(getattr(llm_response, "total_tokens", 0))
+            if t_tok == 0 and (p_tok + c_tok) > 0:
+                t_tok = p_tok + c_tok
+            total_prompt_tokens += p_tok
+            total_completion_tokens += c_tok
+            total_tokens += t_tok
+            if self.state:
+                self.state.total_prompt_tokens = total_prompt_tokens
+                self.state.total_completion_tokens = total_completion_tokens
+                self.state.total_tokens = total_tokens
 
             # Step B: Check if model emitted any tool calls
             if llm_response.has_tool_calls:
@@ -480,6 +503,10 @@ class CodeMateAgent:
                     action_history.append(record)
                     if self.state:
                         self.state.log_action(tool_call.tool_name, record.result)
+                        self.state.tool_calls += 1
+                        self.state.tool_calls_by_tool[tool_call.tool_name] = (
+                            self.state.tool_calls_by_tool.get(tool_call.tool_name, 0) + 1
+                        )
 
                     # Stage 2: Repeated-failure tracking
                     if not record.success:

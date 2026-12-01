@@ -55,7 +55,7 @@ VALID_REQUIREMENTS = {
 VALID_MANIFEST = {
     "modules": ["models", "api"],
     "files": ["src/models.py", "src/api.py"],
-    "endpoints": ["GET /books"],
+    "endpoints": [],
     "data_models": ["Book"],
     "requirement_map": {"R-001": ["models", "api"]},
     "architecture_notes": "Simple modular REST API",
@@ -153,6 +153,17 @@ def _write_valid_src(store: ArtifactStore) -> None:
     src.mkdir(parents=True, exist_ok=True)
     (src / "models.py").write_text(
         '"""Models module."""\n\n\nclass Book:\n    """Book entity."""\n\n    pass\n',
+        encoding="utf-8",
+    )
+    tests = store.project_dir / "tests"
+    tests.mkdir(parents=True, exist_ok=True)
+    (tests / "test_models.py").write_text(
+        '"""Requirement-traced tests."""\n\n'
+        "from src.models import Book\n\n\n"
+        "def test_r001_list_books():\n"
+        '    """[R-001] Verify Book model instantiates cleanly."""\n'
+        '    book = Book()\n'
+        '    assert book.__class__.__name__ == "Book"\n',
         encoding="utf-8",
     )
 
@@ -481,7 +492,7 @@ class TestG4DebuggingLoop:
             mr.return_value.run.return_value = _make_outcome(tokens=50)
             md.return_value.run.return_value = _make_outcome(tokens=50)
             mdev.return_value.run.return_value = _make_outcome(tokens=50)
-            # Initial test + 3 debug re-runs all fail
+            # Initial test + 1 G4 failure Tester retry + 3 debug re-runs all fail
             mtst.return_value.run.return_value = _make_outcome(
                 tokens=40, artifacts={"test_report": FAILING_TEST_REPORT}
             )
@@ -497,7 +508,7 @@ class TestG4DebuggingLoop:
         assert final_state.stages["debugging"].agent_invoked is True
         assert final_state.stages["debugging"].tokens == 3 * (60 + 40)
         assert mdbg.return_value.run.call_count == 3
-        assert mtst.return_value.run.call_count == 4  # 1 testing + 3 debugging re-runs
+        assert mtst.return_value.run.call_count == 5  # 1 testing + 1 G4 tester retry + 3 debugging re-runs
         assert mrev.return_value.run.call_count == 0
 
     def test_debugging_recovers_on_cycle_2(self, tmp_run):
@@ -525,8 +536,9 @@ class TestG4DebuggingLoop:
             mrev.return_value.run.return_value = _make_outcome(tokens=0)
             mdoc.return_value.run.return_value = _make_outcome(tokens=0)
 
-            # testing fails -> dbg cycle 1 fails -> dbg cycle 2 passes
+            # testing fails -> G4 tester retry fails -> dbg cycle 1 fails -> dbg cycle 2 passes
             mtst.return_value.run.side_effect = [
+                _make_outcome(tokens=30, artifacts={"test_report": FAILING_TEST_REPORT}),
                 _make_outcome(tokens=30, artifacts={"test_report": FAILING_TEST_REPORT}),
                 _make_outcome(tokens=30, artifacts={"test_report": FAILING_TEST_REPORT}),
                 _make_outcome(tokens=30, artifacts={"test_report": PASSING_TEST_REPORT}),
@@ -705,7 +717,7 @@ class TestBudgetStop:
 
         assert final_state.status == "stopped_budget"
         assert mdbg.return_value.run.call_count == 1
-        assert mtst.return_value.run.call_count == 1  # stopped mid-stage before re-test!
+        assert mtst.return_value.run.call_count == 2  # 1 initial + 1 G4 retry; stopped before debug re-test!
 
     def test_budget_stop_mid_review_stage(self, tmp_run):
         run_id, store, el = tmp_run

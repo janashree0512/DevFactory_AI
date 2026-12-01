@@ -58,3 +58,14 @@ desktop.ini
 *.log
 *.tmp
 *.bak
+
+# -- Ruff cache
+.ruff_cache/
+
+# -- Run venvs
+runs/**/project/.venv/
+runs/**/.venv/
+
+# -- Temp test dirs
+temp_test/
+temp_test_*/

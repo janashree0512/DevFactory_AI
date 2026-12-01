@@ -28,6 +28,18 @@ SENSITIVE_KEYS = {
     "private_key",
 }
 
+# Numeric LLM token-usage metric keys that must never be masked as secrets
+TOKEN_METRIC_KEYS = {
+    "tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "total_prompt_tokens",
+    "total_completion_tokens",
+    "max_tokens",
+    "global_max_tokens",
+}
+
 # Regex patterns for well-known key formats and assignment shapes
 SECRET_PATTERNS = [
     # Groq API keys (gsk_...)
@@ -38,7 +50,7 @@ SECRET_PATTERNS = [
     (re.compile(r"sk-ant-[a-zA-Z0-9_\-]{20,}", re.IGNORECASE), REDACTED_PLACEHOLDER),
     # Bearer tokens: "Bearer <token>"
     (
-        re.compile(r"(?i)\b(bearer\s+)[a-zA-Z0-9_\-\.]{12,}\b"),
+        re.compile(r"(?i)\b(bearer\s+)[a-zA-Z0-9_\-\.]{8,}\b"),
         rf"\g<1>{REDACTED_PLACEHOLDER}"
     ),
     # Key-value assignments like api_key = "..." or "secret": "..." or password='...'
@@ -74,7 +86,14 @@ def sanitize_data(data: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
-            if any(s in key_lower for s in SENSITIVE_KEYS):
+            if key_lower in TOKEN_METRIC_KEYS:
+                if isinstance(v, int) and not isinstance(v, bool):
+                    cleaned[k] = v
+                elif isinstance(v, (list, tuple, dict)):
+                    cleaned[k] = sanitize_data(v)
+                else:
+                    cleaned[k] = REDACTED_PLACEHOLDER
+            elif any(s in key_lower for s in SENSITIVE_KEYS):
                 cleaned[k] = REDACTED_PLACEHOLDER
             else:
                 cleaned[k] = sanitize_data(v)
