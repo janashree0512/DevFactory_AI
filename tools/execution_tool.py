@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +25,41 @@ from tools.file_tools import resolve_safe_path
 
 def _truncate_output(res: dict[str, Any], max_chars: int) -> dict[str, Any]:
     """Truncate stdout and stderr in execution result dictionary."""
+    if max_chars <= 0:
+        return res
     for key in ("stdout", "stderr"):
         val = res.get(key)
         if isinstance(val, str) and len(val) > max_chars:
             diff = len(val) - max_chars
             res[key] = val[:max_chars] + f"...[truncated {diff} chars]"
     return res
+
+
+def _resolve_pytest_executable(workspace_dir: Path, needs_cov: bool = False) -> str:
+    """
+    Prefer the per-run project/.venv Python when it exists and has pytest
+    (and pytest_cov when --cov is requested) installed; otherwise fall back to sys.executable.
+    """
+    venv_dir = workspace_dir / ".venv"
+    win_py = venv_dir / "Scripts" / "python.exe"
+    posix_py = venv_dir / "bin" / "python"
+    venv_py = win_py if win_py.exists() else (posix_py if posix_py.exists() else None)
+    if venv_py is None:
+        return sys.executable
+
+    sp_candidates = [venv_dir / "Lib" / "site-packages"]
+    if (venv_dir / "lib").exists():
+        sp_candidates.extend((venv_dir / "lib").glob("python*/site-packages"))
+
+    for sp in sp_candidates:
+        if not sp.is_dir():
+            continue
+        has_pytest = (sp / "pytest").is_dir() or (sp / "pytest.py").is_file()
+        has_cov = (not needs_cov) or (sp / "pytest_cov").is_dir() or (sp / "pytest_cov.py").is_file()
+        if has_pytest and has_cov:
+            return str(venv_py)
+
+    return sys.executable
 
 
 def check_python_script_safety(script_path: Path) -> str | None:
@@ -1081,7 +1111,9 @@ def run_shell(
                         "error": pytest_err,
                         "approval_required": False
                     }
-                exec_args = [sys.executable, "-m", "pytest"] + args[3:]
+                needs_cov = any(a == "--cov" or a.startswith("--cov=") for a in args[3:])
+                py_exe = _resolve_pytest_executable(workspace_dir, needs_cov=needs_cov)
+                exec_args = [py_exe, "-m", "pytest"] + args[3:]
             else:  # py_compile
                 if len(args) < 4:
                     return {
@@ -1339,11 +1371,12 @@ def run_tests(
         cmd_parts.append(pytest_target)
     cmd_str = " ".join(cmd_parts)
 
+    shell_cfg = replace(cfg, max_tool_output_chars=0)
     shell_result = run_shell(
         command=cmd_str,
         approved=approved,
         timeout=timeout,
-        config=cfg
+        config=shell_cfg
     )
 
     if not shell_result.get("success", False) and shell_result.get("approval_required"):
@@ -1368,29 +1401,40 @@ def run_tests(
     stderr = shell_result.get("stderr", "")
     exit_code = shell_result.get("exit_code")
 
-    # Parse failed test names from pytest output
-    # Typical pytest output lines:
-    # FAILED test_calc.py::test_fail - AssertionError
+    # Parse failed test names and collection errors from full untruncated pytest output
     failed_tests: list[str] = []
+    collection_errors: list[str] = []
     combined_out = stdout + "\n" + stderr
     for line in combined_out.splitlines():
         line_clean = line.strip()
         if line_clean.startswith("FAILED "):
             test_id = line_clean.split()[1] if len(line_clean.split()) > 1 else line_clean
-            failed_tests.append(test_id)
+            if test_id not in failed_tests:
+                failed_tests.append(test_id)
+        elif line_clean.startswith("ERROR ") and "collecting" in line_clean:
+            err_target = line_clean.split()[-1] if line_clean.split() else "collection"
+            collection_errors.append(err_target)
 
     # Derive compact summary
     summary = "Tests passed successfully" if exit_code == 0 else f"{len(failed_tests)} test(s) failed"
     if shell_result.get("timed_out"):
         summary = "Test run timed out"
+    elif collection_errors and not failed_tests:
+        summary = f"{len(collection_errors)} test collection error(s)"
     elif shell_result.get("error") and exit_code != 0 and not failed_tests:
         summary = shell_result.get("error")
 
-    # Parse passed and failed counts
+    # Parse passed, failed, and error counts from pytest summary before any truncation
     passed_m = re.search(r'(\d+)\s+passed', combined_out)
     failed_m = re.search(r'(\d+)\s+failed', combined_out)
+    error_m = re.search(r'(\d+)\s+error', combined_out)
     passed_count = int(passed_m.group(1)) if passed_m else (1 if exit_code == 0 and not failed_tests else 0)
+    err_count = int(error_m.group(1)) if error_m else len(collection_errors)
     failed_count = int(failed_m.group(1)) if failed_m else len(failed_tests)
+    if exit_code not in (0, None) and failed_count == 0 and err_count > 0:
+        failed_count = err_count
+    elif exit_code not in (0, None) and failed_count == 0 and passed_count == 0:
+        failed_count = 1
     total_count = passed_count + failed_count
 
     # Parse coverage percentage if present
@@ -1402,16 +1446,42 @@ def run_tests(
         except ValueError:
             cov_percent = 0.0
 
-    # Parse failure details
+    # Extract concise per-test or tail traceback summary so reports/UI stay readable
+    full_tb = (stdout or stderr).strip()
+    tb_tail = full_tb[-1500:] if len(full_tb) > 1500 else full_tb
+
+    def _extract_test_traceback(test_id: str) -> str:
+        short_name = test_id.split("::")[-1]
+        marker_pat = re.compile(rf"_+\s+{re.escape(short_name)}\s+_+")
+        m = marker_pat.search(full_tb)
+        if m:
+            rest = full_tb[m.start():]
+            nxt = re.search(r"\n_{3,}\s+[^\n]+\s+_{3,}\n|\n={3,}\s+(?:tests coverage|short test summary)", rest)
+            section = rest[:nxt.start()] if nxt else rest
+            return section.strip()[:1500]
+        return tb_tail
+
+    # Parse failure details (including collection/import errors when exit_code != 0)
     failures_list: list[dict[str, Any]] = []
     for ft in failed_tests:
+        tb_snip = _extract_test_traceback(ft)
         failures_list.append({
             "test": ft,
             "error": f"Failure in {ft}",
-            "traceback": stdout or stderr
+            "traceback": tb_snip,
+            "traceback_summary": tb_snip,
         })
 
-    return {
+    if not failures_list and exit_code not in (0, None):
+        err_target = collection_errors[0] if collection_errors else (path or "tests")
+        failures_list.append({
+            "test": f"{err_target}::<collection_error>",
+            "error": summary or "Pytest execution/collection failed with non-zero exit code.",
+            "traceback": tb_tail,
+            "traceback_summary": tb_tail,
+        })
+
+    res_out = {
         "success": (exit_code == 0),
         "path": path,
         "exit_code": exit_code,
@@ -1429,4 +1499,5 @@ def run_tests(
         "error": shell_result.get("error"),
         "approval_required": False
     }
+    return _truncate_output(res_out, cfg.max_tool_output_chars)
 

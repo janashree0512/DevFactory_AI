@@ -14,10 +14,42 @@ Security Model:
 - Confirmation Guard: Overwriting or deleting existing files requires explicit approval.
 """
 
+import ast
 from pathlib import Path
 from typing import Any
 
 from config import Config, load_config
+
+
+def _normalize_python_content(filename: str, content: str) -> str:
+    """
+    Unescape double-escaped literal newlines (e.g. '\\n') in single-line Python
+    content emitted by tool calls only when raw content fails AST parsing and
+    the unescaped version parses cleanly.
+    """
+    if not filename.strip().lower().endswith(".py"):
+        return content
+    if "\n" in content or "\\n" not in content:
+        return content
+    try:
+        ast.parse(content)
+        return content
+    except SyntaxError:
+        pass
+
+    candidate = content.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+    try:
+        ast.parse(candidate)
+        return candidate
+    except SyntaxError:
+        pass
+
+    candidate_quotes = candidate.replace('\\"', '"').replace("\\'", "'")
+    try:
+        ast.parse(candidate_quotes)
+        return candidate_quotes
+    except SyntaxError:
+        return candidate
 
 
 def resolve_safe_path(target_path: str, workspace_dir: Path) -> Path:
@@ -109,6 +141,8 @@ def create_file(
 
         # Ensure parent directories exist
         target.parent.mkdir(parents=True, exist_ok=True)
+
+        content = _normalize_python_content(filename, content)
 
         # Write file contents with UTF-8 encoding
         target.write_text(content, encoding="utf-8")

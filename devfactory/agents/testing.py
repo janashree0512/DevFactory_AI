@@ -337,7 +337,7 @@ class TesterAgent(BaseAgent):
                     auto_approve=True
                 )
 
-                per_budget = 4 if (target_test and len(targets_to_generate) > 1) else self.spec.max_iterations
+                per_budget = 6 if (target_test and len(targets_to_generate) > 1) else self.spec.max_iterations
                 res = test_agent.run(test_gen_task, max_iterations=per_budget)
                 p_tok = safe_metric_int(getattr(res, "total_prompt_tokens", 0))
                 c_tok = safe_metric_int(getattr(res, "total_completion_tokens", 0))

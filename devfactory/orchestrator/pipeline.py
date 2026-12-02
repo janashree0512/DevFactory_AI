@@ -685,9 +685,13 @@ class FactoryPipeline:
                 summary_path = self.store.artifacts_dir / summary_file
                 art_summary = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
                 decision = self._handle_stage_approval(stage_name, art_summary)
-                if decision == "reject":
+                if decision in {"reject", "pause", "pending"}:
                     self.state.status = "stopped_approval"
-                    self.state.stop_reason = f"Stage '{stage_name}' was rejected at human approval gate."
+                    self.state.stop_reason = (
+                        f"Stage '{stage_name}' was rejected at human approval gate."
+                        if decision == "reject"
+                        else f"Stage '{stage_name}' stopped at human approval gate."
+                    )
                     self.state.save(self.store)
                     return self.state
 
@@ -978,23 +982,41 @@ class FactoryPipeline:
             total_dur += om["duration"]
 
         for cycle in range(1, self.config.max_debug_cycles + 1):
-            # Budget check before running Debugger
-            budget_ok, budget_reason = self._check_budget(pending_tokens=total_tokens)
-            if not budget_ok:
-                self._trigger_budget_stop(
-                    stage_name, budget_reason or "Budget exceeded",
-                    spent_tokens=total_tokens, spent_iters=total_iters, spent_dur=total_dur,
-                    agent_invoked=invoked_in_stage,
-                    spent_prompt_tokens=total_prompt, spent_completion_tokens=total_comp,
-                    spent_corrections=total_corrections, spent_tool_calls=total_tools,
-                    spent_tool_calls_by_tool=tools_by_tool,
-                )
-                return False, budget_reason
+            # Inspect current test_report.json: if all executed tests passed (total > 0, failed == 0,
+            # no failures) and Gate G4 failed solely due to coverage/vacuity/missing-test gaps,
+            # route repair to TesterAgent instead of running DebuggerAgent (which cannot write tests/).
+            tr_path = self.store.artifacts_dir / "test_report.json"
+            tr_data: dict[str, Any] = {}
+            if tr_path.exists():
+                try:
+                    import json as _json
+                    tr_data = _json.loads(tr_path.read_text(encoding="utf-8"))
+                except Exception:
+                    tr_data = {}
+            is_test_gap_only = (
+                int(tr_data.get("total", 0) or 0) > 0
+                and int(tr_data.get("failed", 0) or 0) == 0
+                and not (tr_data.get("failures") or [])
+            )
 
-            dbg_ctx = self._make_ctx(stage_name, f"Debug failing tests (cycle {cycle}/{self.config.max_debug_cycles})")
-            dbg_outcome: AgentOutcome = debugger.run(dbg_ctx)
-            invoked_in_stage = True
-            _accum(dbg_outcome)
+            if not is_test_gap_only:
+                # Budget check before running Debugger
+                budget_ok, budget_reason = self._check_budget(pending_tokens=total_tokens)
+                if not budget_ok:
+                    self._trigger_budget_stop(
+                        stage_name, budget_reason or "Budget exceeded",
+                        spent_tokens=total_tokens, spent_iters=total_iters, spent_dur=total_dur,
+                        agent_invoked=invoked_in_stage,
+                        spent_prompt_tokens=total_prompt, spent_completion_tokens=total_comp,
+                        spent_corrections=total_corrections, spent_tool_calls=total_tools,
+                        spent_tool_calls_by_tool=tools_by_tool,
+                    )
+                    return False, budget_reason
+
+                dbg_ctx = self._make_ctx(stage_name, f"Debug failing tests (cycle {cycle}/{self.config.max_debug_cycles})")
+                dbg_outcome: AgentOutcome = debugger.run(dbg_ctx)
+                invoked_in_stage = True
+                _accum(dbg_outcome)
 
             # Budget check mid-stage before re-running Tester
             budget_ok, budget_reason = self._check_budget(pending_tokens=total_tokens)
@@ -1009,11 +1031,24 @@ class FactoryPipeline:
                 )
                 return False, budget_reason
 
-            tst_ctx = self._make_ctx(
-                stage_name,
-                f"Re-run tests after debug cycle {cycle}",
-                state_extras={"generate_tests": False},
-            )
+            g4_fb_msg = g4.message if g4 is not None else (testing_state.gate_message if testing_state else "")
+            if is_test_gap_only:
+                invoked_in_stage = True
+                tst_ctx = self._make_ctx(
+                    stage_name,
+                    f"Gate G4 failed on coverage or missing/vacuous tests. Repair tests/:\n{g4_fb_msg}",
+                    state_extras={
+                        "generate_tests": True,
+                        "repair_tests": True,
+                        "g4_feedback": g4_fb_msg,
+                    },
+                )
+            else:
+                tst_ctx = self._make_ctx(
+                    stage_name,
+                    f"Re-run tests after debug cycle {cycle}",
+                    state_extras={"generate_tests": False},
+                )
             tst_outcome: AgentOutcome = tester.run(tst_ctx)
             _accum(tst_outcome)
 

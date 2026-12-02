@@ -299,11 +299,13 @@ def _execute_pipeline_from_ui(
 
     run_cfg = replace(app_cfg, model_name=active_model)
     llm_client = GroqClient(run_cfg)
+    ui_approval_cb = (lambda _stg, _sum: "pause") if approve_stages else None
     cfg = PipelineConfig(
         idea=idea,
         run_id=run_id,
         resume=resume,
         approve_stages=approve_stages,
+        approval_callback=ui_approval_cb,
         global_max_tokens=int(global_max_tokens),
         reuse_existing=False,
         model_name=run_cfg.model_name,
@@ -749,7 +751,7 @@ def main():
 
         with appr_col2:
             if st.button("❌ Reject Gate", key="ui_reject_btn", use_container_width=True):
-                logger = EventLogger(run_id=selected_run)
+                logger = EventLogger(run_id=selected_run, base_dir=base_dir)
                 logger.log(
                     stage=current_stage,
                     agent="HumanReviewer",
@@ -964,7 +966,7 @@ def main():
                     st.error(f"Detected {len(failures)} Failing Test(s):")
                     for fl in failures:
                         st.markdown(f"- **`{fl.get('test')}`**")
-                        st.code(fl.get("traceback_summary", ""), language="text")
+                        st.code(fl.get("traceback_summary") or fl.get("traceback", ""), language="text")
                 elif tests_draft or not tests_passed_gate:
                     st.warning("⚠️ Draft test report — Gate G4 not passed yet.")
                 else:

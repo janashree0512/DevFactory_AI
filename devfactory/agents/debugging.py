@@ -142,7 +142,7 @@ class DebuggerAgent(BaseAgent):
             )
 
         test_report = TestReport.from_dict(test_report_dict)
-        if test_report.failed == 0 and not test_report.failures:
+        if test_report.total > 0 and test_report.failed == 0 and not test_report.failures:
             return AgentOutcome(
                 success=True,
                 artifacts={"message": "All tests passed; no debugging required."},
@@ -151,6 +151,14 @@ class DebuggerAgent(BaseAgent):
                 correction_attempts=0,
                 duration=0.0
             )
+
+        failures_to_process = list(test_report.failures)
+        if not failures_to_process:
+            failures_to_process = [{
+                "test": "<pytest_collection_or_zero_tests>",
+                "error": test_report.summary or "Pytest exited with 0 executed tests.",
+                "traceback": test_report.summary or "No tests executed (total=0); check syntax/imports in src/.",
+            }]
 
         start_time = time.perf_counter()
         project_dir = context.store.project_dir
@@ -188,13 +196,14 @@ class DebuggerAgent(BaseAgent):
 
         # Check if caller specified test disputes explicitly in state (e.g., test simulation)
         force_disputes = context.state.get("disputed_tests", [])
+        actionable_failures: list[tuple[dict[str, Any], DiagnosticReport]] = []
 
-        for failure in test_report.failures:
+        for failure in failures_to_process:
             test_name = failure.get("test", "unknown_test")
             diag: DiagnosticReport = self.diagnose_failure(failure)
 
             # Check if this test is marked as disputed
-            if test_name in force_disputes or "dispute" in failure.get("error", "").lower():
+            if test_name in force_disputes or "dispute" in str(failure.get("error", "")).lower():
                 reason = failure.get("dispute_reason") or (
                     f"Test '{test_name}' asserts behavior contrary to specifications."
                 )
@@ -209,19 +218,37 @@ class DebuggerAgent(BaseAgent):
                     )
                 continue
 
-            # Format targeted debug task prompt for this failure
+            actionable_failures.append((failure, diag))
+
+        if actionable_failures:
+            # Batch all actionable failures into one consolidated debug pass to stay within TPM/TPD limits
+            failure_sections: list[str] = []
+            seen_tbs: set[str] = set()
+            for idx, (failure, diag) in enumerate(actionable_failures[:8], start=1):
+                test_name = failure.get("test", "unknown_test")
+                tb_raw = str(failure.get("traceback_summary") or failure.get("traceback") or diag.traceback_summary or "")
+                tb_snip = tb_raw[:1200] if tb_raw not in seen_tbs else "(same traceback as above)"
+                if tb_raw:
+                    seen_tbs.add(tb_raw)
+                failure_sections.append(
+                    f"[{idx}] Failing Test: {test_name}\n"
+                    f"    Category: {diag.category} | Exception: {diag.exception_name} ({diag.exception_message})\n"
+                    f"    Likely Location: File '{diag.failed_file}', Line {diag.failed_line}\n"
+                    f"    Suggestion: {diag.actionable_suggestion}\n"
+                    f"    Traceback:\n{tb_snip}"
+                )
+
+            extra_omitted = len(actionable_failures) - 8
+            if extra_omitted > 0:
+                failure_sections.append(f"... plus {extra_omitted} additional failing test(s).")
+
             debug_task = (
-                f"Diagnose and fix the following failing test in the source code:\n\n"
-                f"Failing Test: {test_name}\n"
-                f"Diagnostic Category: {diag.category}\n"
-                f"Diagnostic Exception: {diag.exception_name} ({diag.exception_message})\n"
-                f"Likely Location: File '{diag.failed_file}', Line {diag.failed_line}\n"
-                f"Suggestion: {diag.actionable_suggestion}\n\n"
-                f"Traceback Summary:\n{diag.traceback_summary[:1500]}\n\n"
-                f"RULES:\n"
-                f"1. You may ONLY edit source files inside 'src/' using 'edit_file'.\n"
-                f"2. You are STRICTLY FORBIDDEN from editing any test file inside 'tests/'.\n"
-                f"3. Apply the minimal patch needed to resolve the defect without breaking existing behavior."
+                f"Diagnose and fix the following {len(actionable_failures)} failing test(s) in the source code:\n\n"
+                + "\n\n".join(failure_sections)
+                + "\n\nRULES:\n"
+                "1. You may ONLY edit source files inside 'src/' using 'edit_file' (or 'create_file' with overwrite=True).\n"
+                "2. You are STRICTLY FORBIDDEN from editing any test file inside 'tests/'.\n"
+                "3. Inspect the relevant 'src/' file(s), apply the minimal patch needed to resolve all defects, and verify with 'run_shell' ('pytest -q')."
             )
 
             debug_agent = DevFactoryCodeMateAgent(
@@ -251,7 +278,6 @@ class DebuggerAgent(BaseAgent):
             total_tool_calls += tc
             merge_tool_counts(tool_calls_by_tool, tools)
 
-            # Extract any files modified in src/
             if isinstance(getattr(res, "action_history", None), list):
                 for rec in res.action_history:
                     if getattr(rec, "tool_name", None) in {"edit_file", "create_file"}:

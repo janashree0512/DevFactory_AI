@@ -167,9 +167,11 @@ def derive_project_requirements(project_dir: Path) -> tuple[list[str], list[str]
         _add_pkg("httpx")
         _add_pkg("uvicorn")
         _add_pkg("pytest")
+        _add_pkg("pytest-cov")
     elif pkg_by_lower:
         # Whenever the project has third-party dependencies, ensure pytest is available.
         _add_pkg("pytest")
+        _add_pkg("pytest-cov")
 
     packages = sorted(pkg_by_lower.values(), key=lambda s: s.lower())
     return packages, sorted(disallowed)

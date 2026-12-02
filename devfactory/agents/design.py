@@ -15,6 +15,8 @@ def create_design_agent(model: str = DEFAULT_MODEL) -> BaseAgent:
         allowed_tools=["read_file", "create_file", "update_plan"],
         writable_dirs=["artifacts"],
         model=model,
+        max_iterations=10,
+        max_history_messages=16,
         expected_artifact_type="manifest"
     )
     return BaseAgent(spec)

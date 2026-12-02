@@ -73,13 +73,19 @@ class DeveloperAgent(BaseAgent):
 
         def module_priority(fpath: str) -> int:
             stem = Path(fpath).stem.lower()
+            if stem in {"main", "app"} or stem.startswith(("main_", "app_")):
+                return 9999
+            base_idx = 5000
             for idx, mod in enumerate(modules):
                 m_clean = mod.lower()
                 if stem == m_clean or stem.startswith(m_clean) or m_clean in stem:
-                    return idx
-            if "main" in stem or "app" in stem:
-                return 9999
-            return 5000
+                    base_idx = idx
+                    break
+            if stem in {"config", "settings", "constants", "exceptions"}:
+                return -2000 + base_idx
+            if stem in {"db", "database", "models", "schema", "schemas"}:
+                return -1000 + base_idx
+            return base_idx
 
         return sorted(src_files, key=module_priority)
 
@@ -96,6 +102,16 @@ class DeveloperAgent(BaseAgent):
         """
         stem = Path(target_file).stem
         context_lines = [f"Target File: {target_file}"]
+        manifest_src = [
+            str(f).replace("\\", "/").removesuffix(".py").replace("/", ".")
+            for f in manifest.get("files", [])
+            if str(f).replace("\\", "/").startswith("src/")
+        ]
+        if manifest_src:
+            context_lines.append(
+                f"Allowed Local Import Modules: {', '.join(manifest_src)} "
+                "(ONLY import local src.* modules in this list; define classes locally if no dedicated models module is listed)"
+            )
 
         # Endpoints & data models relevant
         data_models = manifest.get("data_models", [])
@@ -404,12 +420,24 @@ class DeveloperAgent(BaseAgent):
                             details={"file": target_file, "error": verify_err}
                         )
 
+                    current_code = ""
+                    target_path = project_dir / target_file
+                    if target_path.exists():
+                        current_code = target_path.read_text(encoding="utf-8", errors="replace")[:6000]
+                    code_section = (
+                        f"\nCurrent contents of '{target_file}':\n```python\n{current_code}\n```\n"
+                        if current_code
+                        else ""
+                    )
                     fix_prompt = (
                         f"Verification failed for '{target_file}':\n"
-                        f"{verify_err}\n\n"
-                        f"DIRECT ACTION: Immediately overwrite '{target_file}' using 'create_file' with the complete, corrected Python code so that it compiles and imports cleanly. Do NOT call list_files."
+                        f"{verify_err}\n"
+                        f"{code_section}\n"
+                        f"DIRECT ACTION: Immediately overwrite '{target_file}' using 'create_file' (with overwrite=True) "
+                        f"or 'edit_file' with the complete, corrected Python code so that it compiles and imports cleanly. "
+                        f"Do NOT call list_files or read_file — the current code is already shown above."
                     )
-                    fix_res = file_agent.run(fix_prompt, max_iterations=4)
+                    fix_res = file_agent.run(fix_prompt, max_iterations=6)
                     fp_tok = safe_metric_int(getattr(fix_res, "total_prompt_tokens", 0))
                     fc_tok = safe_metric_int(getattr(fix_res, "total_completion_tokens", 0))
                     ft_tok = safe_metric_int(getattr(fix_res, "total_tokens", 0))

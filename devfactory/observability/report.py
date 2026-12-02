@@ -214,7 +214,7 @@ def generate_run_report(
                 lines.append("### Failed Tests Detail")
                 for fail in failures:
                     test_n = fail.get("test", "Unknown Test")
-                    err_snip = fail.get("traceback_summary", "No traceback")
+                    err_snip = fail.get("traceback_summary") or fail.get("traceback") or "No traceback"
                     lines.append(f"- **`{test_n}`**:")
                     lines.append(f"  ```text\n  {err_snip}\n  ```")
 

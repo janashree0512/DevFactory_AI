@@ -205,6 +205,7 @@ VALIDATOR_MAP = {
     "requirements_doc": validate_requirements_doc,
     "design": validate_design_manifest,
     "design_manifest": validate_design_manifest,
+    "manifest": validate_design_manifest,
     "test_report": validate_test_report,
     "testing": validate_test_report,
     "review": validate_review_report,

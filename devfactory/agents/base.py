@@ -423,10 +423,16 @@ class BaseAgent:
                         details={"error": val_err, "attempt": 1}
                     )
 
+                target_json_name = "requirements.json" if art_type == "requirements" else (
+                    "manifest.json" if art_type == "manifest" else f"{art_type}.json"
+                )
                 repair_prompt = (
+                    f"Original Task: {context.task}\n\n"
                     f"Your previous response failed schema validation for '{art_type}':\n"
                     f"Error: {val_err}\n\n"
-                    f"Please provide the corrected output strictly in valid JSON format matching the schema."
+                    f"IMPORTANT: Do NOT rewrite markdown files that already exist. "
+                    f"Immediately create 'artifacts/{target_json_name}' (with overwrite=True) using 'create_file' "
+                    f"and return the valid JSON matching the schema as your final response."
                 )
 
                 if context.event_logger:

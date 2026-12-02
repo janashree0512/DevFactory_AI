@@ -64,11 +64,17 @@ def extract_rate_limit_info(headers_or_info: Mapping[str, Any] | None) -> dict[s
     )
     reset_tokens = lower_map.get("reset_tokens") or lower_map.get("x-ratelimit-reset-tokens")
 
+    has_explicit_day_header = any(
+        k in lower_map
+        for k in ("x-ratelimit-remaining-tokens-day", "x-ratelimit-remaining-tpd", "x-ratelimit-limit-tokens-day")
+    )
     info: dict[str, Any] = {}
     if rem_tokens is not None:
         info["remaining_tokens"] = rem_tokens
     if lim_tokens is not None:
         info["limit_tokens"] = lim_tokens
+    if has_explicit_day_header:
+        info["is_daily_limit"] = True
     if rem_reqs is not None:
         info["remaining_requests"] = rem_reqs
     if lim_reqs is not None:
@@ -168,12 +174,18 @@ def evaluate_quota_warning(
         return None
     info = extract_rate_limit_info(headers_or_info)
     remaining = info.get("remaining_tokens")
+    limit_tokens = info.get("limit_tokens")
     if remaining is None:
         return None
 
     low = int(estimate.get("low", 0) or 0)
     high = int(estimate.get("high", 0) or 0)
     if low <= 0 and high <= 0:
+        return None
+
+    # Groq's x-ratelimit-limit-tokens header is a per-minute TPM cap (e.g. 8,000),
+    # not daily TPD. Do not treat a healthy TPM bucket smaller than the full run as exhausted daily quota.
+    if limit_tokens is not None and not info.get("is_daily_limit") and limit_tokens < low:
         return None
 
     if remaining < low:
