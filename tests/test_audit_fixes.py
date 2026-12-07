@@ -310,7 +310,10 @@ def test_validator_manifest_quota_tpm_and_pipeline_pause_and_report_tb(tmp_path)
     assert err is not None
 
     # 2. 8000 TPM limit header does NOT trigger false low-quota warning against 60k run estimate
-    est = estimate_run_token_range(stage_routing_enabled=True)
+    benchmark_path = Path(__file__).resolve().parent / "fixtures" / "eval_results.json"
+    est = estimate_run_token_range(
+        eval_path=benchmark_path, stage_routing_enabled=True
+    )
     assert (
         evaluate_quota_warning(
             est, {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "7927"}

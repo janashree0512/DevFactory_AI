@@ -228,8 +228,9 @@ class TestDevFactoryStreamlitUI:
         # At least 7 main artifact tabs + subtabs exist
         assert len(at.tabs) >= 7
 
-    def test_download_button_available(self):
+    def test_download_button_available(self, mock_run_environment, tmp_path, monkeypatch):
         """Verify the project download zip button exists."""
+        monkeypatch.chdir(tmp_path)
         at = AppTest.from_file(APP_PATH, default_timeout=25).run(timeout=25)
         assert not at.exception
 
@@ -301,14 +302,39 @@ class TestDevFactoryStreamlitUI:
 
             shutil.rmtree(p_dir, ignore_errors=True)
 
-    def test_offline_demo_badge_and_default_token_run(self):
-        """Verify default selects newest real/active run (including 0-token paused) and offline demo badge rules."""
+    def test_offline_demo_badge_and_default_token_run(
+        self, mock_run_environment, tmp_path, monkeypatch
+    ):
+        """Verify default run selection and offline demo badge rules using isolated data."""
+        import shutil
         from devfactory.ui.app import _is_offline_demo_run, get_runs_list, load_run_state
+
+        monkeypatch.chdir(tmp_path)
+        runs_dir = Path('runs')
+        real_run_id = mock_run_environment[1]
+
+        def make_run_variant(run_id, status):
+            source = runs_dir / real_run_id
+            destination = runs_dir / run_id
+            shutil.copytree(source, destination)
+            state_path = destination / 'state.json'
+            state = json.loads(state_path.read_text(encoding='utf-8'))
+            state['run_id'] = run_id
+            state['status'] = status
+            state['total_tokens'] = 0
+            for stage in state.get('stages', {}).values():
+                if isinstance(stage, dict):
+                    stage['tokens'] = 0
+                    stage['agent_invoked'] = False
+            state_path.write_text(json.dumps(state, indent=2), encoding='utf-8')
+
+        make_run_variant('run_library_api', 'completed')
+        make_run_variant('failed_zero_token_run', 'failed')
+        (runs_dir / real_run_id / 'state.json').touch()
 
         at = AppTest.from_file(APP_PATH, default_timeout=25).run(timeout=25)
         assert not at.exception
 
-        runs_dir = Path("runs")
         runs_ordered = get_runs_list(runs_dir)
         expected_default = next(
             (r for r in runs_ordered if not _is_offline_demo_run(load_run_state(runs_dir / r))),

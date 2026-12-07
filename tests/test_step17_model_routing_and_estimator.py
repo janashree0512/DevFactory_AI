@@ -9,6 +9,7 @@ Mocked unit tests (no network, no real API key) covering:
 """
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import groq
@@ -224,6 +225,11 @@ class TestPipelineRoutingAndReport:
     def test_cli_stage_models_override_and_estimate_printed(self, tmp_path, capsys, monkeypatch):
         monkeypatch.delenv("GROQ_API_KEY", raising=False)
         captured_cfg = {}
+        benchmark_path = Path(__file__).resolve().parent / "fixtures" / "eval_results.json"
+        monkeypatch.setattr(
+            "devfactory.observability.cost_estimator.DEFAULT_EVAL_RESULTS_PATH",
+            benchmark_path,
+        )
 
         def _fake_pipeline(config, store, app_config, llm_client):
             captured_cfg["config"] = config
@@ -263,7 +269,10 @@ class TestBenchmarkEstimatorAndQuotaHeaders:
     """Verify benchmark estimate from eval_results.json and Groq header quota checks."""
 
     def test_estimate_uses_eval_results_and_warns_when_quota_low(self):
-        est = estimate_run_token_range(stage_routing_enabled=True)
+        benchmark_path = Path(__file__).resolve().parent / "fixtures" / "eval_results.json"
+        est = estimate_run_token_range(
+            eval_path=benchmark_path, stage_routing_enabled=True
+        )
         assert est["has_benchmark"] is True
         assert est["benchmark_tokens"] == 99735
         assert est["low"] < 99735 < est["high"]
