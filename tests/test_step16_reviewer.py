@@ -67,7 +67,7 @@ def test_reviewer_on_copy_of_library_api_auth_py(tmp_path: Path):
     Copy existing runs/run_library_api/project/src/auth.py into an isolated project
     and verify ReviewerAgent catches hardcoded secret fallback (CRITICAL) and weak hash (MAJOR).
     """
-    source_auth = ROOT_DIR / "runs" / "run_library_api" / "project" / "src" / "auth.py"
+    source_auth = ROOT_DIR / "tests" / "fixtures" / "reviewer_auth.py"
     assert source_auth.exists()
 
     store, el, cfg = _make_run_env(tmp_path, "run_review_library_auth")
@@ -215,7 +215,7 @@ def test_llm_review_pass_uses_readonly_tools_cites_file_line_and_deduplicates(tm
     """
     store, el, cfg = _make_run_env(tmp_path, "run_llm_review_merge")
     shutil.copy2(
-        ROOT_DIR / "runs" / "run_library_api" / "project" / "src" / "auth.py",
+        ROOT_DIR / "tests" / "fixtures" / "reviewer_auth.py",
         store.project_dir / "src" / "auth.py",
     )
 
