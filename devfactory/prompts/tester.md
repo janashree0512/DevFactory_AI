@@ -23,12 +23,15 @@ Your objective is to generate thorough, non-vacuous, HTTP-level and behavioral `
      ```
    - **Never** bypass routing, dependency injection, or auth middleware by calling internal router helper functions directly instead of issuing `client.get(...)`, `client.post(...)`, `client.put(...)`, `client.delete(...)`, etc.
 2. **Strict Requirement Naming & Docstring Traceability**:
+   - Write tests strictly for the active project's actual `requirements.json`, `manifest.json`, and `src/` modules (never copy domain paths like `/api/v1/books` from the format illustration below).
    - Every requirement in `requirements.json` (`R-001`, `R-002`, ...) MUST have one or more tests carrying its **own** ID.
-   - Name every test function `test_rXXX_<what>` **and** include `[R-XXX]` inside its docstring:
+   - Name every test function `test_rXXX_<what>` **and** include `[R-XXX]` inside its docstring (illustration only):
      ```python
      def test_r001_add_book_created(client):
          """[R-001] Given valid payload and JWT, when POST /api/v1/books is called, then return 201 and created book."""
-         resp = client.post("/api/v1/books", json={"title": "Dune", "author": "Frank Herbert"}, headers=auth_headers)
+         resp = client.post(
+             "/api/v1/books", json={"title": "Dune", "author": "Frank Herbert"}, headers=auth_headers
+         )
          assert resp.status_code == 201
          body = resp.json()
          assert body["title"] == "Dune"

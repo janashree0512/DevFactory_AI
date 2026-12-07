@@ -82,19 +82,29 @@ def validate_requirements_doc(data: dict[str, Any]) -> tuple[bool, str | None]:
             return False, f"Duplicate requirement ID '{req_id}' detected. IDs must be unique."
         seen_ids.add(req_id)
 
-        if "priority" in req and req["priority"] not in {"P0", "P1", "P2", "Critical", "High", "Medium", "Low"}:
+        if "priority" in req and req["priority"] not in {
+            "P0",
+            "P1",
+            "P2",
+            "Critical",
+            "High",
+            "Medium",
+            "Low",
+        }:
             return False, f"Requirement '{req_id}' has invalid priority '{req.get('priority')}'."
 
         ac = req.get("acceptance_criteria")
         if not isinstance(ac, list) or len(ac) == 0:
-            return False, f"Requirement '{req_id}' must have at least one testable acceptance criterion."
+            return (
+                False,
+                f"Requirement '{req_id}' must have at least one testable acceptance criterion.",
+            )
 
     return True, None
 
 
 def validate_design_manifest(
-    data: dict[str, Any],
-    expected_requirements: list[str] | None = None
+    data: dict[str, Any], expected_requirements: list[str] | None = None
 ) -> tuple[bool, str | None]:
     """
     Validate structure and fields of a DesignManifest.
@@ -126,7 +136,10 @@ def validate_design_manifest(
         if f_clean.startswith("/") or re.match(r"^[a-zA-Z]:", f_clean) or f_clean.startswith("~"):
             return False, f"File path '{f}' must be relative, not absolute."
         if not (f_clean.startswith("src/") or f_clean.startswith("tests/")):
-            return False, f"File path '{f}' is invalid. Every file path must be inside src/ or tests/."
+            return (
+                False,
+                f"File path '{f}' is invalid. Every file path must be inside src/ or tests/.",
+            )
 
     requirement_map = data.get("requirement_map")
     if not isinstance(requirement_map, dict) or len(requirement_map) == 0:
@@ -134,12 +147,18 @@ def validate_design_manifest(
 
     for req_id, mapped in requirement_map.items():
         if not isinstance(mapped, list) or len(mapped) == 0:
-            return False, f"Requirement '{req_id}' in requirement_map must be mapped to at least one module or file."
+            return (
+                False,
+                f"Requirement '{req_id}' in requirement_map must be mapped to at least one module or file.",
+            )
 
     if expected_requirements:
         missing_reqs = [r for r in expected_requirements if r not in requirement_map]
         if missing_reqs:
-            return False, f"The following requirements are not mapped in requirement_map: {missing_reqs}"
+            return (
+                False,
+                f"The following requirements are not mapped in requirement_map: {missing_reqs}",
+            )
 
     return True, None
 
@@ -156,9 +175,15 @@ def validate_test_report(data: dict[str, Any]) -> tuple[bool, str | None]:
     total = data["total"]
     passed = data["passed"]
     failed = data["failed"]
+    skipped = data.get("skipped", 0)
+    if not isinstance(skipped, int) or skipped < 0:
+        return False, f"TestReport 'skipped' must be a non-negative integer (got {skipped})."
 
-    if passed + failed > total:
-        return False, f"TestReport total count ({total}) is less than passed ({passed}) + failed ({failed})."
+    if passed + failed + skipped > total:
+        return (
+            False,
+            f"TestReport total count ({total}) is less than passed ({passed}) + failed ({failed}) + skipped ({skipped}).",
+        )
 
     if "failures" in data and not isinstance(data["failures"], list):
         return False, "TestReport 'failures' must be a list."
@@ -166,7 +191,10 @@ def validate_test_report(data: dict[str, Any]) -> tuple[bool, str | None]:
     if "coverage" in data:
         cov = data["coverage"]
         if not isinstance(cov, (int, float)) or not (0.0 <= cov <= 100.0):
-            return False, f"TestReport 'coverage' must be a numeric value between 0.0 and 100.0 (got {cov})."
+            return (
+                False,
+                f"TestReport 'coverage' must be a numeric value between 0.0 and 100.0 (got {cov}).",
+            )
 
     return True, None
 
@@ -198,6 +226,96 @@ def validate_review_report(data: dict[str, Any]) -> tuple[bool, str | None]:
             return False, f"Review finding '{f.get('id')}' missing 'description'."
 
     return True, None
+
+
+_ALIGNMENT_STOPWORDS = {
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "of",
+    "to",
+    "in",
+    "for",
+    "with",
+    "by",
+    "on",
+    "at",
+    "from",
+    "as",
+    "is",
+    "be",
+    "are",
+    "build",
+    "create",
+    "using",
+    "python",
+    "sqlite",
+    "flask",
+    "fastapi",
+    "system",
+    "application",
+    "app",
+    "web",
+    "cli",
+    "api",
+    "rest",
+    "restful",
+    "service",
+    "project",
+    "tool",
+    "users",
+    "user",
+    "can",
+    "where",
+    "manage",
+    "management",
+    "data",
+    "local",
+    "simple",
+    "lightweight",
+}
+
+
+def _domain_keywords(text: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    return {t for t in tokens if len(t) >= 3 and t not in _ALIGNMENT_STOPWORDS}
+
+
+def check_artifact_idea_alignment(
+    project_idea: str, artifact_data: dict[str, Any] | str
+) -> tuple[bool, str | None]:
+    """
+    Verify that generated artifact content aligns with the active run's project_idea
+    rather than containing stale content from an unrelated project.
+    """
+    idea_clean = (project_idea or "").strip()
+    if not idea_clean:
+        return True, None
+    idea_kws = _domain_keywords(idea_clean)
+    if len(idea_kws) < 2:
+        return True, None
+
+    if isinstance(artifact_data, dict):
+        artifact_text = json.dumps(artifact_data, ensure_ascii=False)
+    else:
+        artifact_text = str(artifact_data or "")
+    if len(artifact_text.strip()) < 20:
+        return False, "Generated artifact content is empty or too short to match project idea."
+
+    art_lower = artifact_text.lower()
+    art_tokens = set(re.findall(r"[a-z0-9]+", art_lower))
+    for kw in idea_kws:
+        stem = kw.rstrip("s") if len(kw) > 4 else kw
+        if kw in art_tokens or any(stem in tok for tok in art_tokens):
+            return True, None
+
+    return (
+        False,
+        f"Artifact content does not match the active project idea '{idea_clean[:80]}' "
+        "(possible stale or unrelated project artifact).",
+    )
 
 
 VALIDATOR_MAP = {

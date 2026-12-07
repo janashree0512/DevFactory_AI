@@ -66,32 +66,57 @@ def isolated_env(tmp_path):
 # 1. Honest Traceability Tests
 # ===========================================================================
 
+
 class TestHonestTraceability:
     """Verify strict explicit R-ID mapping, no fallbacks, UNTESTED status, and keyword check."""
 
     def test_no_fallback_to_first_file_or_convention(self, isolated_env):
         """Missing tests must stay UNTESTED even when tests pass overall or test_r_002.py exists."""
         store: ArtifactStore = isolated_env["store"]
-        store.save_json("requirements.json", {
-            "requirements": [
-                {"id": "R-001", "title": "Add Book", "description": "Add a book", "priority": "P0"},
-                {"id": "R-002", "title": "Delete Book", "description": "Delete a book", "priority": "P1"},
-                {"id": "R-003", "title": "Export Report", "description": "Export CSV", "priority": "P2"},
-            ]
-        })
-        store.save_json("manifest.json", {
-            "requirement_map": {
-                "R-001": ["src/books.py"],
-                "R-002": ["src/books.py"],
-                "R-003": ["src/report.py"],
-            }
-        })
-        store.save_json("test_report.json", {
-            "total": 2,
-            "passed": 2,
-            "failed": 0,
-            "failures": [],
-        })
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {
+                        "id": "R-001",
+                        "title": "Add Book",
+                        "description": "Add a book",
+                        "priority": "P0",
+                    },
+                    {
+                        "id": "R-002",
+                        "title": "Delete Book",
+                        "description": "Delete a book",
+                        "priority": "P1",
+                    },
+                    {
+                        "id": "R-003",
+                        "title": "Export Report",
+                        "description": "Export CSV",
+                        "priority": "P2",
+                    },
+                ]
+            },
+        )
+        store.save_json(
+            "manifest.json",
+            {
+                "requirement_map": {
+                    "R-001": ["src/books.py"],
+                    "R-002": ["src/books.py"],
+                    "R-003": ["src/report.py"],
+                }
+            },
+        )
+        store.save_json(
+            "test_report.json",
+            {
+                "total": 2,
+                "passed": 2,
+                "failed": 0,
+                "failures": [],
+            },
+        )
 
         tests_dir = store.project_dir / "tests"
         tests_dir.mkdir(parents=True, exist_ok=True)
@@ -114,20 +139,36 @@ class TestHonestTraceability:
 
         for rid in ("R-001", "R-002", "R-003"):
             assert by_id[rid]["tests"] == [], f"{rid} must not use file/convention fallback"
-            assert by_id[rid]["status"] == "UNTESTED", f"{rid} without explicit ID test must never be PASSED"
+            assert by_id[rid]["status"] == "UNTESTED", (
+                f"{rid} without explicit ID test must never be PASSED"
+            )
 
     def test_explicit_docstring_id_maps_correctly_and_prefix_does_not_collide(self, isolated_env):
         """[R-001] in docstring maps test_add_book; R-001 must NOT match test_r0010_other."""
         store: ArtifactStore = isolated_env["store"]
-        store.save_json("requirements.json", {
-            "requirements": [
-                {"id": "R-001", "title": "Add Book", "description": "Create book", "priority": "P0"},
-                {"id": "R-010", "title": "Search Books", "description": "Search catalog", "priority": "P1"},
-            ]
-        })
-        store.save_json("manifest.json", {
-            "requirement_map": {"R-001": ["src/books.py"], "R-010": ["src/books.py"]}
-        })
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {
+                        "id": "R-001",
+                        "title": "Add Book",
+                        "description": "Create book",
+                        "priority": "P0",
+                    },
+                    {
+                        "id": "R-010",
+                        "title": "Search Books",
+                        "description": "Search catalog",
+                        "priority": "P1",
+                    },
+                ]
+            },
+        )
+        store.save_json(
+            "manifest.json",
+            {"requirement_map": {"R-001": ["src/books.py"], "R-010": ["src/books.py"]}},
+        )
         store.save_json("test_report.json", {"total": 2, "passed": 2, "failed": 0, "failures": []})
 
         tests_dir = store.project_dir / "tests"
@@ -156,28 +197,32 @@ class TestHonestTraceability:
         if R-005's text does not match, and must emit a title-keyword mismatch warning.
         """
         store: ArtifactStore = isolated_env["store"]
-        store.save_json("requirements.json", {
-            "requirements": [
-                {
-                    "id": "R-005",
-                    "title": "Delete Book",
-                    "description": "Remove a book from the catalog.",
-                    "priority": "P1",
-                    "acceptance_criteria": [
-                        "Given an existing book ID When DELETE /api/v1/books/{id} is called Then 204 is returned."
-                    ],
-                }
-            ]
-        })
-        store.save_json("manifest.json", {
-            "requirement_map": {"R-005": ["src/routers_books.py"]}
-        })
-        store.save_json("test_report.json", {
-            "total": 1,
-            "passed": 1,
-            "failed": 0,
-            "failures": [],
-        })
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {
+                        "id": "R-005",
+                        "title": "Delete Book",
+                        "description": "Remove a book from the catalog.",
+                        "priority": "P1",
+                        "acceptance_criteria": [
+                            "Given an existing book ID When DELETE /api/v1/books/{id} is called Then 204 is returned."
+                        ],
+                    }
+                ]
+            },
+        )
+        store.save_json("manifest.json", {"requirement_map": {"R-005": ["src/routers_books.py"]}})
+        store.save_json(
+            "test_report.json",
+            {
+                "total": 1,
+                "passed": 1,
+                "failed": 0,
+                "failures": [],
+            },
+        )
 
         tests_dir = store.project_dir / "tests"
         tests_dir.mkdir(parents=True, exist_ok=True)
@@ -208,20 +253,26 @@ class TestHonestTraceability:
     def test_title_keyword_warning_when_test_name_has_no_title_keyword(self, isolated_env):
         """A test named test_r001() with [R-001] docstring shares no keyword with 'Add Book' -> warn."""
         store: ArtifactStore = isolated_env["store"]
-        store.save_json("requirements.json", {
-            "requirements": [
-                {"id": "R-001", "title": "Add Book", "description": "Add a book", "priority": "P0"}
-            ]
-        })
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {
+                        "id": "R-001",
+                        "title": "Add Book",
+                        "description": "Add a book",
+                        "priority": "P0",
+                    }
+                ]
+            },
+        )
         store.save_json("manifest.json", {"requirement_map": {"R-001": ["src/books.py"]}})
         store.save_json("test_report.json", {"total": 1, "passed": 1, "failed": 0, "failures": []})
 
         tests_dir = store.project_dir / "tests"
         tests_dir.mkdir(parents=True, exist_ok=True)
         (tests_dir / "test_books.py").write_text(
-            "def test_r001():\n"
-            '    """[R-001]"""\n'
-            "    assert True\n",
+            'def test_r001():\n    """[R-001]"""\n    assert True\n',
             encoding="utf-8",
         )
 
@@ -240,15 +291,29 @@ class TestHonestTraceability:
         'Checkout Book (Create Loan)', the mislabeled test must NOT be attributed to R-009.
         """
         store: ArtifactStore = isolated_env["store"]
-        store.save_json("requirements.json", {
-            "requirements": [
-                {"id": "R-008", "title": "Checkout Book (Create Loan)", "description": "Create loan", "priority": "P0"},
-                {"id": "R-009", "title": "Return Book (Close Loan)", "description": "Mark loan returned", "priority": "P0"},
-            ]
-        })
-        store.save_json("manifest.json", {
-            "requirement_map": {"R-008": ["src/loans.py"], "R-009": ["src/loans.py"]}
-        })
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {
+                        "id": "R-008",
+                        "title": "Checkout Book (Create Loan)",
+                        "description": "Create loan",
+                        "priority": "P0",
+                    },
+                    {
+                        "id": "R-009",
+                        "title": "Return Book (Close Loan)",
+                        "description": "Mark loan returned",
+                        "priority": "P0",
+                    },
+                ]
+            },
+        )
+        store.save_json(
+            "manifest.json",
+            {"requirement_map": {"R-008": ["src/loans.py"], "R-009": ["src/loans.py"]}},
+        )
         store.save_json("test_report.json", {"total": 2, "passed": 2, "failed": 0, "failures": []})
 
         tests_dir = store.project_dir / "tests"
@@ -275,6 +340,7 @@ class TestHonestTraceability:
 # ===========================================================================
 # 2. One Source of Truth: state.json == metrics.json (Mocked LLM End-to-End)
 # ===========================================================================
+
 
 class TestStateAndMetricsSingleSourceOfTruth:
     """Verify state.json and metrics.json have canonical stages only and identical totals."""
@@ -438,7 +504,13 @@ class TestStateAndMetricsSingleSourceOfTruth:
                     total_tokens=120,
                 )
 
-            return LLMResponse(content="Done.", tool_calls=[], prompt_tokens=10, completion_tokens=5, total_tokens=15)
+            return LLMResponse(
+                content="Done.",
+                tool_calls=[],
+                prompt_tokens=10,
+                completion_tokens=5,
+                total_tokens=15,
+            )
 
         mock_llm.chat.side_effect = mocked_chat
 
@@ -503,7 +575,9 @@ class TestStateAndMetricsSingleSourceOfTruth:
         assert state_data["total_duration"] == metrics_data["total_duration"]
 
         # 5. Traceability matrix generated honestly
-        trace_data = json.loads((store.artifacts_dir / "traceability.json").read_text(encoding="utf-8"))
+        trace_data = json.loads(
+            (store.artifacts_dir / "traceability.json").read_text(encoding="utf-8")
+        )
         assert trace_data[0]["requirement_id"] == "R-001"
         assert trace_data[0]["status"] == "PASSED"
         assert trace_data[0]["tests"] == ["tests/test_calc.py::test_r001_add_numbers"]
@@ -515,8 +589,18 @@ class TestStateAndMetricsSingleSourceOfTruth:
         run_id: str = isolated_env["run_id"]
 
         el.log(stage="orchestrator", agent="orchestrator", event_type="pipeline_start", details={})
-        el.log(stage="coding", agent="DeveloperAgent", event_type="file_finish", details={"tokens": 84654})
-        el.log(stage="testing", agent="tester", event_type="test_run_complete", details={"total": 1, "passed": 1})
+        el.log(
+            stage="coding",
+            agent="DeveloperAgent",
+            event_type="file_finish",
+            details={"tokens": 84654},
+        )
+        el.log(
+            stage="testing",
+            agent="tester",
+            event_type="test_run_complete",
+            details={"total": 1, "passed": 1},
+        )
 
         legacy_state = {
             "run_id": run_id,
@@ -578,18 +662,34 @@ class TestStateAndMetricsSingleSourceOfTruth:
         app_cfg: Config = isolated_env["config"]
         run_id: str = isolated_env["run_id"]
 
-        (store.artifacts_dir / "requirements.json").write_text(json.dumps({
-            "project_name": "Debug Sync",
-            "summary": "Test",
-            "requirements": [{
-                "id": "R-001", "title": "Add Item", "description": "Add",
-                "priority": "P0", "acceptance_criteria": ["Given x When y Then z"],
-            }],
-        }), encoding="utf-8")
-        (store.artifacts_dir / "manifest.json").write_text(json.dumps({
-            "modules": ["app"], "files": ["src/app.py"],
-            "requirement_map": {"R-001": ["src/app.py"]},
-        }), encoding="utf-8")
+        (store.artifacts_dir / "requirements.json").write_text(
+            json.dumps(
+                {
+                    "project_name": "Debug Sync",
+                    "summary": "Test",
+                    "requirements": [
+                        {
+                            "id": "R-001",
+                            "title": "Add Item",
+                            "description": "Add",
+                            "priority": "P0",
+                            "acceptance_criteria": ["Given x When y Then z"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (store.artifacts_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "modules": ["app"],
+                    "files": ["src/app.py"],
+                    "requirement_map": {"R-001": ["src/app.py"]},
+                }
+            ),
+            encoding="utf-8",
+        )
         (store.project_dir / "src").mkdir(parents=True, exist_ok=True)
         (store.project_dir / "src" / "app.py").write_text(
             '"""App."""\n\n\ndef ok() -> int:\n    """Return 1."""\n    return 1\n',
@@ -601,7 +701,14 @@ class TestStateAndMetricsSingleSourceOfTruth:
         )
 
         from devfactory.artifacts.models import AgentOutcome
-        failing_rep = {"total": 1, "passed": 0, "failed": 1, "failures": [{"test": "t1", "error": "fail"}], "coverage": 50.0}
+
+        failing_rep = {
+            "total": 1,
+            "passed": 0,
+            "failed": 1,
+            "failures": [{"test": "t1", "error": "fail"}],
+            "coverage": 50.0,
+        }
         passing_rep = {"total": 1, "passed": 1, "failed": 0, "failures": [], "coverage": 90.0}
 
         with (
@@ -612,37 +719,80 @@ class TestStateAndMetricsSingleSourceOfTruth:
             patch("devfactory.orchestrator.pipeline.create_debugger_agent") as mdbg,
         ):
             mr.return_value.run.return_value = AgentOutcome(
-                success=True, tokens=100, prompt_tokens=70, completion_tokens=30, iterations=1, tool_calls=1, duration=0.1
+                success=True,
+                tokens=100,
+                prompt_tokens=70,
+                completion_tokens=30,
+                iterations=1,
+                tool_calls=1,
+                duration=0.1,
             )
             md.return_value.run.return_value = AgentOutcome(
-                success=True, tokens=120, prompt_tokens=80, completion_tokens=40, iterations=1, tool_calls=1, duration=0.2
+                success=True,
+                tokens=120,
+                prompt_tokens=80,
+                completion_tokens=40,
+                iterations=1,
+                tool_calls=1,
+                duration=0.2,
             )
             mdev.return_value.run.return_value = AgentOutcome(
-                success=True, tokens=300, prompt_tokens=200, completion_tokens=100, iterations=2, tool_calls=2, duration=0.5
+                success=True,
+                tokens=300,
+                prompt_tokens=200,
+                completion_tokens=100,
+                iterations=2,
+                tool_calls=2,
+                duration=0.5,
             )
             mtst.return_value.run.side_effect = [
                 # Initial testing run fails G4 -> feeds Tester once -> still fails -> Debugger loop fixes & retests
                 AgentOutcome(
-                    success=False, tokens=50, prompt_tokens=35, completion_tokens=15,
-                    iterations=1, tool_calls=1, duration=0.15, artifacts={"test_report": failing_rep}
+                    success=False,
+                    tokens=50,
+                    prompt_tokens=35,
+                    completion_tokens=15,
+                    iterations=1,
+                    tool_calls=1,
+                    duration=0.15,
+                    artifacts={"test_report": failing_rep},
                 ),
                 AgentOutcome(
-                    success=False, tokens=40, prompt_tokens=25, completion_tokens=15,
-                    iterations=1, tool_calls=1, duration=0.15, artifacts={"test_report": failing_rep}
+                    success=False,
+                    tokens=40,
+                    prompt_tokens=25,
+                    completion_tokens=15,
+                    iterations=1,
+                    tool_calls=1,
+                    duration=0.15,
+                    artifacts={"test_report": failing_rep},
                 ),
                 AgentOutcome(
-                    success=True, tokens=40, prompt_tokens=30, completion_tokens=10,
-                    iterations=1, tool_calls=1, duration=0.15, artifacts={"test_report": passing_rep}
+                    success=True,
+                    tokens=40,
+                    prompt_tokens=30,
+                    completion_tokens=10,
+                    iterations=1,
+                    tool_calls=1,
+                    duration=0.15,
+                    artifacts={"test_report": passing_rep},
                 ),
             ]
             mdbg.return_value.run.return_value = AgentOutcome(
-                success=True, tokens=150, prompt_tokens=100, completion_tokens=50, iterations=1, tool_calls=2, duration=0.4
+                success=True,
+                tokens=150,
+                prompt_tokens=100,
+                completion_tokens=50,
+                iterations=1,
+                tool_calls=2,
+                duration=0.4,
             )
 
             pipeline = FactoryPipeline(
                 config=PipelineConfig(idea="Debug sync", run_id=run_id, max_stage_retries=1),
                 store=store,
                 event_logger=el,
+                llm_client=None,
                 app_config=app_cfg,
             )
             final_state = pipeline.run()
@@ -656,7 +806,9 @@ class TestStateAndMetricsSingleSourceOfTruth:
         assert state_data["stages"]["debugging"]["tokens"] == 190
         assert state_data["stages"]["debugging"]["tool_calls"] == 3
         assert state_data["total_prompt_tokens"] == metrics_data["total_prompt_tokens"] == 540
-        assert state_data["total_completion_tokens"] == metrics_data["total_completion_tokens"] == 260
+        assert (
+            state_data["total_completion_tokens"] == metrics_data["total_completion_tokens"] == 260
+        )
         assert state_data["total_tokens"] == metrics_data["total_tokens"] == 800
         assert state_data["total_tool_calls"] == metrics_data["total_tool_calls"] == 9
         assert state_data["total_duration"] == metrics_data["total_duration"]
@@ -667,6 +819,7 @@ class TestStateAndMetricsSingleSourceOfTruth:
 # 3. Developer Token & Duration Accounting
 # ===========================================================================
 
+
 class TestDeveloperTokenDurationAccounting:
     """Ensure DeveloperAgent never records non-zero tokens with 0.00s duration."""
 
@@ -675,14 +828,17 @@ class TestDeveloperTokenDurationAccounting:
         el: EventLogger = isolated_env["event_logger"]
         cfg: Config = isolated_env["config"]
 
-        store.save_json("manifest", {
-            "modules": ["alpha", "beta"],
-            "files": ["src/alpha.py", "src/beta.py"],
-            "endpoints": [],
-            "data_models": [],
-            "requirement_map": {"R-001": ["src/alpha.py", "src/beta.py"]},
-            "architecture_notes": "Two modules",
-        })
+        store.save_json(
+            "manifest",
+            {
+                "modules": ["alpha", "beta"],
+                "files": ["src/alpha.py", "src/beta.py"],
+                "endpoints": [],
+                "data_models": [],
+                "requirement_map": {"R-001": ["src/alpha.py", "src/beta.py"]},
+                "architecture_notes": "Two modules",
+            },
+        )
 
         mock_llm = MagicMock()
         mock_llm.format_tool_schema.return_value = []
@@ -692,8 +848,14 @@ class TestDeveloperTokenDurationAccounting:
             time.sleep(0.01)  # Real non-zero work duration
             user_text = str(messages[1].get("content", "")) if len(messages) > 1 else ""
             for target, code in (
-                ("src/alpha.py", '"""Alpha."""\n\n\ndef f() -> int:\n    """Return 1."""\n    return 1\n'),
-                ("src/beta.py", '"""Beta."""\n\nfrom src.alpha import f\n\n\ndef g() -> int:\n    """Return 2."""\n    return f() + 1\n'),
+                (
+                    "src/alpha.py",
+                    '"""Alpha."""\n\n\ndef f() -> int:\n    """Return 1."""\n    return 1\n',
+                ),
+                (
+                    "src/beta.py",
+                    '"""Beta."""\n\nfrom src.alpha import f\n\n\ndef g() -> int:\n    """Return 2."""\n    return f() + 1\n',
+                ),
             ):
                 if target in user_text and target not in created:
                     created.add(target)
@@ -754,20 +916,25 @@ class TestDeveloperTokenDurationAccounting:
         assert dev_finishes[0]["details"]["duration"] == outcome.duration
         assert dev_finishes[0]["details"]["tokens"] == outcome.tokens
 
-    def test_developer_even_with_zero_sleep_never_logs_zero_duration_for_positive_tokens(self, isolated_env):
+    def test_developer_even_with_zero_sleep_never_logs_zero_duration_for_positive_tokens(
+        self, isolated_env
+    ):
         """Even with instant mocked LLM, tokens > 0 guarantees duration > 0."""
         store: ArtifactStore = isolated_env["store"]
         el: EventLogger = isolated_env["event_logger"]
         cfg: Config = isolated_env["config"]
 
-        store.save_json("manifest", {
-            "modules": ["fast"],
-            "files": ["src/fast.py"],
-            "endpoints": [],
-            "data_models": [],
-            "requirement_map": {"R-001": ["src/fast.py"]},
-            "architecture_notes": "Fast",
-        })
+        store.save_json(
+            "manifest",
+            {
+                "modules": ["fast"],
+                "files": ["src/fast.py"],
+                "endpoints": [],
+                "data_models": [],
+                "requirement_map": {"R-001": ["src/fast.py"]},
+                "architecture_notes": "Fast",
+            },
+        )
 
         mock_llm = MagicMock()
         mock_llm.format_tool_schema.return_value = []
@@ -788,7 +955,9 @@ class TestDeveloperTokenDurationAccounting:
                 completion_tokens=4654,
                 total_tokens=84654,
             ),
-            LLMResponse(content="Done", tool_calls=[], prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            LLMResponse(
+                content="Done", tool_calls=[], prompt_tokens=0, completion_tokens=0, total_tokens=0
+            ),
         ]
 
         agent = create_developer_agent()
@@ -807,31 +976,43 @@ class TestDeveloperTokenDurationAccounting:
         assert outcome.duration > 0.0
         assert outcome.per_file_metrics["src/fast.py"]["duration"] > 0.0
 
-    def test_partial_developer_failure_preserves_tokens_and_duration_in_state_and_metrics(self, isolated_env):
+    def test_partial_developer_failure_preserves_tokens_and_duration_in_state_and_metrics(
+        self, isolated_env
+    ):
         """If DeveloperAgent crashes mid-stage, spent tokens and duration still match across state & metrics."""
         store: ArtifactStore = isolated_env["store"]
         el: EventLogger = isolated_env["event_logger"]
         cfg: Config = isolated_env["config"]
         run_id: str = isolated_env["run_id"]
 
-        (store.artifacts_dir / "requirements.json").write_text(json.dumps({
-            "project_name": "Partial Fail",
-            "summary": "Test",
-            "requirements": [
+        (store.artifacts_dir / "requirements.json").write_text(
+            json.dumps(
                 {
-                    "id": "R-001",
-                    "title": "Do Work",
-                    "description": "Work",
-                    "priority": "P0",
-                    "acceptance_criteria": ["Given x When y Then z"],
+                    "project_name": "Partial Fail",
+                    "summary": "Test",
+                    "requirements": [
+                        {
+                            "id": "R-001",
+                            "title": "Do Work",
+                            "description": "Work",
+                            "priority": "P0",
+                            "acceptance_criteria": ["Given x When y Then z"],
+                        }
+                    ],
                 }
-            ],
-        }), encoding="utf-8")
-        (store.artifacts_dir / "manifest.json").write_text(json.dumps({
-            "modules": ["one", "two"],
-            "files": ["src/one.py", "src/two.py"],
-            "requirement_map": {"R-001": ["src/one.py", "src/two.py"]},
-        }), encoding="utf-8")
+            ),
+            encoding="utf-8",
+        )
+        (store.artifacts_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "modules": ["one", "two"],
+                    "files": ["src/one.py", "src/two.py"],
+                    "requirement_map": {"R-001": ["src/one.py", "src/two.py"]},
+                }
+            ),
+            encoding="utf-8",
+        )
 
         mock_llm = MagicMock()
         mock_llm.format_tool_schema.return_value = []
@@ -857,10 +1038,18 @@ class TestDeveloperTokenDurationAccounting:
                         completion_tokens=100,
                         total_tokens=400,
                     )
-                return LLMResponse(content="ok", tool_calls=[], prompt_tokens=50, completion_tokens=10, total_tokens=60)
+                return LLMResponse(
+                    content="ok",
+                    tool_calls=[],
+                    prompt_tokens=50,
+                    completion_tokens=10,
+                    total_tokens=60,
+                )
             if "src/two.py" in user_text:
                 raise RuntimeError("Simulated mid-stage network failure")
-            return LLMResponse(content="ok", tool_calls=[], prompt_tokens=10, completion_tokens=5, total_tokens=15)
+            return LLMResponse(
+                content="ok", tool_calls=[], prompt_tokens=10, completion_tokens=5, total_tokens=15
+            )
 
         mock_llm.chat.side_effect = side_effect
 
@@ -882,11 +1071,22 @@ class TestDeveloperTokenDurationAccounting:
             patch("devfactory.orchestrator.pipeline.create_design_agent") as md,
         ):
             from devfactory.artifacts.models import AgentOutcome
+
             mr.return_value.run.return_value = AgentOutcome(
-                success=True, tokens=100, prompt_tokens=70, completion_tokens=30, tool_calls=1, duration=0.1
+                success=True,
+                tokens=100,
+                prompt_tokens=70,
+                completion_tokens=30,
+                tool_calls=1,
+                duration=0.1,
             )
             md.return_value.run.return_value = AgentOutcome(
-                success=True, tokens=100, prompt_tokens=70, completion_tokens=30, tool_calls=1, duration=0.1
+                success=True,
+                tokens=100,
+                prompt_tokens=70,
+                completion_tokens=30,
+                tool_calls=1,
+                duration=0.1,
             )
             final_state = pipeline.run()
 
@@ -912,6 +1112,7 @@ class TestDeveloperTokenDurationAccounting:
 # 4. Step 13b Gap Closures
 # ===========================================================================
 
+
 class TestStep13bGapClosures:
     """Verify Step 13b fixes: missing paths in RTM, redaction safety, and 0.2s/1500-tok accounting."""
 
@@ -921,30 +1122,39 @@ class TestStep13bGapClosures:
         and test files are never listed in Design Modules.
         """
         store: ArtifactStore = isolated_env["store"]
-        store.save_json("requirements.json", {
-            "requirements": [
-                {"id": "R-001", "title": "Manage Items", "description": "Manage items", "priority": "P0"}
-            ]
-        })
-        store.save_json("manifest.json", {
-            "requirement_map": {
-                "R-001": [
-                    "src/existing.py",
-                    "src/missing_mod.py",
-                    "tests/test_existing.py",
-                    "tests/test_missing.py",
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {
+                        "id": "R-001",
+                        "title": "Manage Items",
+                        "description": "Manage items",
+                        "priority": "P0",
+                    }
                 ]
-            }
-        })
+            },
+        )
+        store.save_json(
+            "manifest.json",
+            {
+                "requirement_map": {
+                    "R-001": [
+                        "src/existing.py",
+                        "src/missing_mod.py",
+                        "tests/test_existing.py",
+                        "tests/test_missing.py",
+                    ]
+                }
+            },
+        )
         store.save_json("test_report.json", {"total": 1, "passed": 1, "failed": 0, "failures": []})
 
         (store.project_dir / "src").mkdir(parents=True, exist_ok=True)
         (store.project_dir / "src" / "existing.py").write_text("x = 1\n", encoding="utf-8")
         (store.project_dir / "tests").mkdir(parents=True, exist_ok=True)
         (store.project_dir / "tests" / "test_existing.py").write_text(
-            "def test_r001_manage_items():\n"
-            '    """[R-001] Manage items."""\n'
-            "    assert True\n",
+            'def test_r001_manage_items():\n    """[R-001] Manage items."""\n    assert True\n',
             encoding="utf-8",
         )
 
@@ -972,16 +1182,18 @@ class TestStep13bGapClosures:
         r1 = sanitize_data({"token": "gsk_" + "a" * 30})
         r2 = sanitize_data({"tokens": "Bearer abc.def.ghi"})
         r3 = sanitize_data({"api_key": "sk-proj-1234567890abcdef1234567890"})
-        r4 = sanitize_data({
-            "tokens": "plain_secret_string",
-            "prompt_tokens": 12.5,
-            "completion_tokens": True,
-            "total_tokens": 1500,
-            "total_prompt_tokens": 1000,
-            "total_completion_tokens": 500,
-            "max_tokens": 4096,
-            "global_max_tokens": 500000,
-        })
+        r4 = sanitize_data(
+            {
+                "tokens": "plain_secret_string",
+                "prompt_tokens": 12.5,
+                "completion_tokens": True,
+                "total_tokens": 1500,
+                "total_prompt_tokens": 1000,
+                "total_completion_tokens": 500,
+                "max_tokens": 4096,
+                "global_max_tokens": 500000,
+            }
+        )
 
         assert r1 == {"token": REDACTED_PLACEHOLDER}
         assert r2 == {"tokens": REDACTED_PLACEHOLDER}
@@ -994,7 +1206,10 @@ class TestStep13bGapClosures:
         assert r4["total_completion_tokens"] == 500
         assert r4["max_tokens"] == 4096
         assert r4["global_max_tokens"] == 500000
-        assert redact_secrets("Authorization: Bearer abc.def.ghi") == f"Authorization: Bearer {REDACTED_PLACEHOLDER}"
+        assert (
+            redact_secrets("Authorization: Bearer abc.def.ghi")
+            == f"Authorization: Bearer {REDACTED_PLACEHOLDER}"
+        )
 
     def test_developer_prompt_1000_completion_500_delay_0_2s_outcome_and_state(self, isolated_env):
         """
@@ -1006,25 +1221,37 @@ class TestStep13bGapClosures:
         cfg: Config = isolated_env["config"]
         run_id: str = isolated_env["run_id"]
 
-        (store.artifacts_dir / "requirements.json").write_text(json.dumps({
-            "project_name": "Timed Service",
-            "summary": "Service",
-            "requirements": [{
-                "id": "R-001", "title": "Serve Data", "description": "Serve",
-                "priority": "P0", "acceptance_criteria": ["Given call When invoked Then returns 1"],
-            }],
-        }), encoding="utf-8")
-        (store.artifacts_dir / "manifest.json").write_text(json.dumps({
-            "modules": ["service"],
-            "files": ["src/service.py"],
-            "requirement_map": {"R-001": ["src/service.py"]},
-        }), encoding="utf-8")
+        (store.artifacts_dir / "requirements.json").write_text(
+            json.dumps(
+                {
+                    "project_name": "Timed Service",
+                    "summary": "Service",
+                    "requirements": [
+                        {
+                            "id": "R-001",
+                            "title": "Serve Data",
+                            "description": "Serve",
+                            "priority": "P0",
+                            "acceptance_criteria": ["Given call When invoked Then returns 1"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (store.artifacts_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "modules": ["service"],
+                    "files": ["src/service.py"],
+                    "requirement_map": {"R-001": ["src/service.py"]},
+                }
+            ),
+            encoding="utf-8",
+        )
 
         service_code = (
-            '"""Service module."""\n\n\n'
-            "def serve() -> int:\n"
-            '    """Return 1."""\n'
-            "    return 1\n"
+            '"""Service module."""\n\n\ndef serve() -> int:\n    """Return 1."""\n    return 1\n'
         )
 
         def make_mock_llm():
@@ -1041,7 +1268,11 @@ class TestStep13bGapClosures:
                             ToolCallRequest(
                                 id="call_svc",
                                 tool_name="create_file",
-                                arguments={"filename": "src/service.py", "content": service_code, "overwrite": True},
+                                arguments={
+                                    "filename": "src/service.py",
+                                    "content": service_code,
+                                    "overwrite": True,
+                                },
                             )
                         ],
                         prompt_tokens=1000,
@@ -1061,15 +1292,17 @@ class TestStep13bGapClosures:
 
         # 1. Direct DeveloperAgent check on AgentOutcome
         dev_agent = create_developer_agent()
-        outcome = dev_agent.run(AgentContext(
-            run_id=run_id,
-            task="Implement src/service.py",
-            store=store,
-            stage="development",
-            event_logger=el,
-            config=cfg,
-            llm_client=make_mock_llm(),
-        ))
+        outcome = dev_agent.run(
+            AgentContext(
+                run_id=run_id,
+                task="Implement src/service.py",
+                store=store,
+                stage="development",
+                event_logger=el,
+                config=cfg,
+                llm_client=make_mock_llm(),
+            )
+        )
         assert outcome.success is True
         assert outcome.tokens == 1500
         assert outcome.prompt_tokens == 1000

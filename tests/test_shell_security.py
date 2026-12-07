@@ -20,7 +20,9 @@ def security_test_config(tmp_path):
     project_root = tmp_path / "project"
     project_root.mkdir()
     env_file = project_root / ".env"
-    env_file.write_text("GROQ_API_KEY=gsk_test1234\nMODEL_NAME=openai/gpt-oss-120b\n", encoding="utf-8")
+    env_file.write_text(
+        "GROQ_API_KEY=gsk_test1234\nMODEL_NAME=openai/gpt-oss-120b\n", encoding="utf-8"
+    )
 
     ws = project_root / "workspace"
     ws.mkdir()
@@ -51,7 +53,7 @@ def security_test_config(tmp_path):
         max_tool_output_chars=4000,
         max_history_messages=20,
         workspace_dir=ws,
-        project_root=project_root
+        project_root=project_root,
     )
 
 
@@ -82,7 +84,11 @@ def test_blocked_escape_commands(security_test_config, cmd, desc):
     res = run_shell(cmd, approved=True, config=security_test_config)
     assert res["success"] is False, f"Command '{cmd}' ({desc}) unexpectedly succeeded!"
     assert res["error"] is not None
-    assert "Security violation" in res["error"] or "strictly forbidden" in res["error"] or "not found" in res["error"]
+    assert (
+        "Security violation" in res["error"]
+        or "strictly forbidden" in res["error"]
+        or "not found" in res["error"]
+    )
 
 
 def test_blocked_cat_env_absolute_path(security_test_config):
@@ -146,15 +152,14 @@ class TestAllowedCommands:
         def fake_run(cmd, **kwargs):
             calls.append({"cmd": cmd, "kwargs": kwargs})
             return subprocess.CompletedProcess(
-                args=cmd,
-                returncode=0,
-                stdout="Would install requests",
-                stderr=""
+                args=cmd, returncode=0, stdout="Would install requests", stderr=""
             )
 
         monkeypatch.setattr("tools.execution_tool.subprocess.run", fake_run)
 
-        res = run_shell("pip install requests --dry-run", approved=True, config=security_test_config)
+        res = run_shell(
+            "pip install requests --dry-run", approved=True, config=security_test_config
+        )
         assert res["success"] is True
         assert res["exit_code"] == 0
         assert "Would install requests" in res["stdout"]
@@ -171,19 +176,22 @@ class TestAllowedCommands:
 class TestAstSafetyCheck:
     """Verify AST security analysis for execute_python."""
 
-    @pytest.mark.parametrize("bad_code,expected_token", [
-        ("import subprocess\nsubprocess.run(['ls'])", "subprocess"),
-        ("import socket\ns = socket.socket()", "socket"),
-        ("import shutil\nshutil.rmtree('/tmp')", "shutil"),
-        ("import ctypes\nctypes.CDLL(None)", "ctypes"),
-        ("import os\nos.system('ls')", "os.system"),
-        ("import os\nos.popen('ls')", "os.popen"),
-        ("eval('1 + 1')", "eval"),
-        ("exec('print(1)')", "exec"),
-        ("open('/etc/passwd').read()", "/etc/passwd"),
-        ("open('../.env').read()", "../.env"),
-        ("open('C:\\\\Windows\\\\win.ini').read()", "win.ini"),
-    ])
+    @pytest.mark.parametrize(
+        "bad_code,expected_token",
+        [
+            ("import subprocess\nsubprocess.run(['ls'])", "subprocess"),
+            ("import socket\ns = socket.socket()", "socket"),
+            ("import shutil\nshutil.rmtree('/tmp')", "shutil"),
+            ("import ctypes\nctypes.CDLL(None)", "ctypes"),
+            ("import os\nos.system('ls')", "os.system"),
+            ("import os\nos.popen('ls')", "os.popen"),
+            ("eval('1 + 1')", "eval"),
+            ("exec('print(1)')", "exec"),
+            ("open('/etc/passwd').read()", "/etc/passwd"),
+            ("open('../.env').read()", "../.env"),
+            ("open('C:\\\\Windows\\\\win.ini').read()", "win.ini"),
+        ],
+    )
     def test_ast_rejects_unsafe_code(self, security_test_config, bad_code, expected_token):
         script_file = security_test_config.workspace_dir / "unsafe_test.py"
         script_file.write_text(bad_code, encoding="utf-8")

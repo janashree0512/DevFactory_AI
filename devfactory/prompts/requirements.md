@@ -103,9 +103,11 @@ The `project_name`, `summary`, `requirements`, and `non_functional_requirements`
 
 ---
 
-## 5. Short Example
+## 5. Short Format Illustration (DO NOT Copy This Domain)
 
-### Product Idea
+> **CRITICAL**: Design 100% for the user's actual Product Idea in the task prompt (e.g., To-Do List, Expense Tracker, Inventory System, Chatbot, E-commerce, etc.). Never reuse `BookmarkCLI` or any example entities below.
+
+### Example Idea (Format Only)
 "A CLI bookmark manager."
 
 ### Example `artifacts/requirements.json`

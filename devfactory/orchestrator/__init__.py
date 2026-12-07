@@ -18,6 +18,7 @@ from devfactory.orchestrator.traceability import build_traceability_matrix
 def __getattr__(name: str):
     if name in {"FactoryPipeline", "PipelineConfig"}:
         from devfactory.orchestrator.pipeline import FactoryPipeline, PipelineConfig
+
         if name == "FactoryPipeline":
             return FactoryPipeline
         return PipelineConfig
@@ -38,5 +39,5 @@ __all__ = [
     "PIPELINE_STAGES",
     "build_traceability_matrix",
     "FactoryPipeline",
-    "PipelineConfig"
+    "PipelineConfig",
 ]

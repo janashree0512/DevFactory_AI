@@ -27,7 +27,10 @@ from devfactory.agents.base import (
     collect_tool_calls_from_history,
     compute_honest_duration,
     merge_tool_counts,
+    resolve_project_idea,
+    resolve_provider_label,
     safe_metric_int,
+    sync_llm_client_model,
 )
 from devfactory.artifacts.models import AgentOutcome, TestReport
 from devfactory.artifacts.store import ArtifactStore
@@ -45,12 +48,12 @@ def create_debugger_agent(model: str = DEFAULT_MODEL) -> "DebuggerAgent":
             "list_files",
             "search_files",
             "execute_python",
-            "run_shell"
+            "run_shell",
         ],
         writable_dirs=["src/"],  # STRICTLY src/ only! Cannot write to tests/
         model=model,
         max_iterations=10,
-        max_history_messages=12
+        max_history_messages=12,
     )
     return DebuggerAgent(spec)
 
@@ -68,19 +71,11 @@ class DebuggerAgent(BaseAgent):
         traceback_str = failure.get("traceback", "")
         error_str = failure.get("error", "")
         diag = parse_execution_error(
-            stdout="",
-            stderr=traceback_str or error_str,
-            exit_code=1,
-            timed_out=False
+            stdout="", stderr=traceback_str or error_str, exit_code=1, timed_out=False
         )
         return diag
 
-    def file_dispute(
-        self,
-        test_name: str,
-        reasoning: str,
-        store: ArtifactStore
-    ) -> dict[str, Any]:
+    def file_dispute(self, test_name: str, reasoning: str, store: ArtifactStore) -> dict[str, Any]:
         """
         Record a formal dispute against a test without modifying test files.
         """
@@ -88,7 +83,7 @@ class DebuggerAgent(BaseAgent):
             "test": test_name,
             "reasoning": reasoning,
             "status": "pending_tester_review",
-            "timestamp": time.time()
+            "timestamp": time.time(),
         }
         disputes_file = store.artifacts_dir / "disputes.json"
         existing_disputes: list[dict[str, Any]] = []
@@ -116,10 +111,16 @@ class DebuggerAgent(BaseAgent):
                 event_logger=ctx.get("event_logger"),
                 config=ctx.get("config"),
                 llm_client=ctx.get("llm_client"),
-                state=ctx.get("state", {})
+                state=ctx.get("state", {}),
+                project_idea=ctx.get("project_idea")
+                or (ctx.get("state", {}) or {}).get("project_idea", ""),
             )
         else:
             context = ctx
+
+        project_idea = resolve_project_idea(context)
+        if project_idea and not context.project_idea:
+            context.project_idea = project_idea
 
         # Check for test report
         test_report_dict = context.state.get("test_report")
@@ -138,7 +139,7 @@ class DebuggerAgent(BaseAgent):
                 tokens=0,
                 iterations=0,
                 correction_attempts=0,
-                duration=0.0
+                duration=0.0,
             )
 
         test_report = TestReport.from_dict(test_report_dict)
@@ -149,16 +150,19 @@ class DebuggerAgent(BaseAgent):
                 tokens=0,
                 iterations=0,
                 correction_attempts=0,
-                duration=0.0
+                duration=0.0,
             )
 
         failures_to_process = list(test_report.failures)
         if not failures_to_process:
-            failures_to_process = [{
-                "test": "<pytest_collection_or_zero_tests>",
-                "error": test_report.summary or "Pytest exited with 0 executed tests.",
-                "traceback": test_report.summary or "No tests executed (total=0); check syntax/imports in src/.",
-            }]
+            failures_to_process = [
+                {
+                    "test": "<pytest_collection_or_zero_tests>",
+                    "error": test_report.summary or "Pytest exited with 0 executed tests.",
+                    "traceback": test_report.summary
+                    or "No tests executed (total=0); check syntax/imports in src/.",
+                }
+            ]
 
         start_time = time.perf_counter()
         project_dir = context.store.project_dir
@@ -171,10 +175,11 @@ class DebuggerAgent(BaseAgent):
             max_iterations=self.spec.max_iterations,
             max_history_messages=self.spec.max_history_messages,
             max_tool_output_chars=8000,
-            require_user_approval=False
+            require_user_approval=False,
         )
 
         scoped_registry = self.build_scoped_registry(agent_config)
+        sync_llm_client_model(context.llm_client, self.spec.model)
         system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
         total_prompt_tokens = 0
@@ -191,7 +196,11 @@ class DebuggerAgent(BaseAgent):
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="debugger_start",
-                details={"failures_count": len(test_report.failures)}
+                details={
+                    "provider": resolve_provider_label(context.llm_client),
+                    "model": self.spec.model,
+                    "failures_count": len(test_report.failures),
+                },
             )
 
         # Check if caller specified test disputes explicitly in state (e.g., test simulation)
@@ -214,7 +223,7 @@ class DebuggerAgent(BaseAgent):
                         stage=context.stage,
                         agent=self.spec.name,
                         event_type="dispute_raised",
-                        details={"test": test_name, "reasoning": reason}
+                        details={"test": test_name, "reasoning": reason},
                     )
                 continue
 
@@ -226,7 +235,12 @@ class DebuggerAgent(BaseAgent):
             seen_tbs: set[str] = set()
             for idx, (failure, diag) in enumerate(actionable_failures[:8], start=1):
                 test_name = failure.get("test", "unknown_test")
-                tb_raw = str(failure.get("traceback_summary") or failure.get("traceback") or diag.traceback_summary or "")
+                tb_raw = str(
+                    failure.get("traceback_summary")
+                    or failure.get("traceback")
+                    or diag.traceback_summary
+                    or ""
+                )
                 tb_snip = tb_raw[:1200] if tb_raw not in seen_tbs else "(same traceback as above)"
                 if tb_raw:
                     seen_tbs.add(tb_raw)
@@ -242,7 +256,29 @@ class DebuggerAgent(BaseAgent):
             if extra_omitted > 0:
                 failure_sections.append(f"... plus {extra_omitted} additional failing test(s).")
 
+            req_note = ""
+            req_path = context.store.artifacts_dir / "requirements.json"
+            if req_path.exists():
+                try:
+                    rdata = json.loads(req_path.read_text(encoding="utf-8"))
+                    ritems = rdata.get("requirements", []) if isinstance(rdata, dict) else []
+                    if ritems:
+                        req_note = (
+                            "Requirements Summary: "
+                            + "; ".join(
+                                f"{r.get('id', '')} ({r.get('title', '')})"
+                                for r in ritems[:8]
+                                if isinstance(r, dict)
+                            )
+                            + "\n"
+                        )
+                except Exception:
+                    req_note = ""
+
+            idea_header = f"Project Idea: {project_idea}\n" if project_idea else ""
             debug_task = (
+                f"{idea_header}"
+                f"{req_note}"
                 f"Diagnose and fix the following {len(actionable_failures)} failing test(s) in the source code:\n\n"
                 + "\n\n".join(failure_sections)
                 + "\n\nRULES:\n"
@@ -256,7 +292,7 @@ class DebuggerAgent(BaseAgent):
                 config=agent_config,
                 registry=scoped_registry,
                 llm_client=context.llm_client,
-                auto_approve=True
+                auto_approve=True,
             )
 
             res: AgentResult = debug_agent.run(debug_task, max_iterations=self.spec.max_iterations)
@@ -294,7 +330,7 @@ class DebuggerAgent(BaseAgent):
                         patched_files.append(fname)
 
         duration = compute_honest_duration(start_time, total_tokens)
-        success = (len(disputes_raised) > 0 or len(patched_files) > 0)
+        success = len(disputes_raised) > 0 or len(patched_files) > 0
 
         if context.event_logger:
             context.event_logger.log(
@@ -311,15 +347,12 @@ class DebuggerAgent(BaseAgent):
                     "tool_calls": total_tool_calls,
                     "tool_calls_by_tool": dict(tool_calls_by_tool),
                     "duration": duration,
-                }
+                },
             )
 
         return AgentOutcome(
             success=success,
-            artifacts={
-                "patched_files": patched_files,
-                "disputes_raised": disputes_raised
-            },
+            artifacts={"patched_files": patched_files, "disputes_raised": disputes_raised},
             tokens=total_tokens,
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
@@ -327,5 +360,5 @@ class DebuggerAgent(BaseAgent):
             correction_attempts=0,
             tool_calls=total_tool_calls,
             tool_calls_by_tool=dict(tool_calls_by_tool),
-            duration=duration
+            duration=duration,
         )

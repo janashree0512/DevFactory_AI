@@ -41,14 +41,14 @@ def run_env(tmp_path):
         workspace_dir=store.project_dir,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=15
+        max_history_messages=15,
     )
     return {
         "run_id": run_id,
         "store": store,
         "event_logger": event_logger,
         "config": cfg,
-        "tmp_path": tmp_path
+        "tmp_path": tmp_path,
     }
 
 
@@ -65,14 +65,11 @@ class TestFactoryPipeline:
             idea="Build a task tracking CLI",
             run_id=run_env["run_id"],
             approve_stages=False,
-            global_max_tokens=100000
+            global_max_tokens=100000,
         )
 
         pipeline = FactoryPipeline(
-            config=p_cfg,
-            store=store,
-            event_logger=event_logger,
-            app_config=app_cfg
+            config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg
         )
 
         # Mock each stage execution to simulate clean agent completions
@@ -106,15 +103,16 @@ class TestFactoryPipeline:
         event_logger: EventLogger = run_env["event_logger"]
         app_cfg: Config = run_env["config"]
 
-        p_cfg = PipelineConfig(
-            idea="Build a weather dashboard",
-            run_id=run_env["run_id"]
+        p_cfg = PipelineConfig(idea="Build a weather dashboard", run_id=run_env["run_id"])
+        pipeline = FactoryPipeline(
+            config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg
         )
-        pipeline = FactoryPipeline(config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg)
 
         pipeline._run_requirements_stage = MagicMock(return_value=(True, None))
         # Design stage fails Gate G2
-        pipeline._run_design_stage = MagicMock(return_value=(False, "Gate G2 failed: manifest missing endpoints."))
+        pipeline._run_design_stage = MagicMock(
+            return_value=(False, "Gate G2 failed: manifest missing endpoints.")
+        )
         pipeline._run_development_stage = MagicMock(return_value=(True, None))
 
         final_state = pipeline.run()
@@ -134,16 +132,18 @@ class TestFactoryPipeline:
 
         # Pre-seed state.json with requirements and design completed
         pre_state = PipelineState(run_id=run_env["run_id"], idea="Build a notes app")
-        pre_state.mark_stage_completed("requirements", tokens=1000, iterations=2, duration=1.5, gate_passed=True)
-        pre_state.mark_stage_completed("design", tokens=1500, iterations=2, duration=2.0, gate_passed=True)
+        pre_state.mark_stage_completed(
+            "requirements", tokens=1000, iterations=2, duration=1.5, gate_passed=True
+        )
+        pre_state.mark_stage_completed(
+            "design", tokens=1500, iterations=2, duration=2.0, gate_passed=True
+        )
         pre_state.save(store)
 
-        p_cfg = PipelineConfig(
-            idea="Build a notes app",
-            run_id=run_env["run_id"],
-            resume=True
+        p_cfg = PipelineConfig(idea="Build a notes app", run_id=run_env["run_id"], resume=True)
+        pipeline = FactoryPipeline(
+            config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg
         )
-        pipeline = FactoryPipeline(config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg)
 
         pipeline._run_requirements_stage = MagicMock(return_value=(True, None))
         pipeline._run_design_stage = MagicMock(return_value=(True, None))
@@ -170,16 +170,18 @@ class TestFactoryPipeline:
 
         # Budget is 2000 tokens
         p_cfg = PipelineConfig(
-            idea="Build an expense tracker",
-            run_id=run_env["run_id"],
-            global_max_tokens=2000
+            idea="Build an expense tracker", run_id=run_env["run_id"], global_max_tokens=2000
         )
-        pipeline = FactoryPipeline(config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg)
+        pipeline = FactoryPipeline(
+            config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg
+        )
 
         def mock_req():
             # Exceed the budget in stage 1
             pipeline.state.total_tokens = 2500
-            pipeline.state.mark_stage_completed("requirements", tokens=2500, iterations=3, duration=1.0, gate_passed=True)
+            pipeline.state.mark_stage_completed(
+                "requirements", tokens=2500, iterations=3, duration=1.0, gate_passed=True
+            )
             return True, None
 
         pipeline._run_requirements_stage = mock_req
@@ -208,9 +210,11 @@ class TestFactoryPipeline:
             idea="Build an inventory system",
             run_id=run_env["run_id"],
             approve_stages=True,
-            approval_callback=reject_callback
+            approval_callback=reject_callback,
         )
-        pipeline = FactoryPipeline(config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg)
+        pipeline = FactoryPipeline(
+            config=p_cfg, store=store, event_logger=event_logger, app_config=app_cfg
+        )
 
         pipeline._run_requirements_stage = MagicMock(return_value=(True, None))
         pipeline._run_design_stage = MagicMock(return_value=(True, None))
@@ -226,30 +230,39 @@ class TestFactoryPipeline:
         store: ArtifactStore = run_env["store"]
 
         # Setup sample requirements
-        store.save_json("requirements.json", {
-            "requirements": [
-                {"id": "R-001", "title": "Add Book", "priority": "P0"},
-                {"id": "R-002", "title": "Loan Book", "priority": "P0"}
-            ]
-        })
+        store.save_json(
+            "requirements.json",
+            {
+                "requirements": [
+                    {"id": "R-001", "title": "Add Book", "priority": "P0"},
+                    {"id": "R-002", "title": "Loan Book", "priority": "P0"},
+                ]
+            },
+        )
 
         # Setup sample manifest
-        store.save_json("manifest.json", {
-            "requirement_map": {
-                "R-001": ["src/models.py", "src/db.py"],
-                "R-002": ["src/loans.py"]
-            }
-        })
+        store.save_json(
+            "manifest.json",
+            {
+                "requirement_map": {
+                    "R-001": ["src/models.py", "src/db.py"],
+                    "R-002": ["src/loans.py"],
+                }
+            },
+        )
 
         # Setup sample test report with 1 passing, 1 failure
-        store.save_json("test_report.json", {
-            "total": 2,
-            "passed": 1,
-            "failed": 1,
-            "failures": [
-                {"test": "tests/test_loans.py::test_r002_loan", "error": "AssertionError"}
-            ]
-        })
+        store.save_json(
+            "test_report.json",
+            {
+                "total": 2,
+                "passed": 1,
+                "failed": 1,
+                "failures": [
+                    {"test": "tests/test_loans.py::test_r002_loan", "error": "AssertionError"}
+                ],
+            },
+        )
 
         # Create dummy test files
         tests_dir = store.project_dir / "tests"

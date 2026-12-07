@@ -27,7 +27,7 @@ def exec_config(tmp_path):
         workspace_dir=workspace,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 
@@ -36,9 +36,7 @@ class TestCodeExecutor:
 
     def test_execute_success_stdout(self, exec_config):
         script_content = (
-            "def calculate():\n"
-            "    return [x**2 for x in range(5)]\n"
-            "print('RESULT:', calculate())\n"
+            "def calculate():\n    return [x**2 for x in range(5)]\nprint('RESULT:', calculate())\n"
         )
         create_file("test_math.py", script_content, approved=True, config=exec_config)
 
@@ -87,7 +85,9 @@ class TestCodeExecutor:
         create_file("infinite.py", script_content, approved=True, config=exec_config)
 
         def fake_run(cmd, **kwargs):
-            raise subprocess.TimeoutExpired(cmd=cmd, timeout=1, output="Starting loop...", stderr="")
+            raise subprocess.TimeoutExpired(
+                cmd=cmd, timeout=1, output="Starting loop...", stderr=""
+            )
 
         monkeypatch.setattr("tools.execution_tool.subprocess.run", fake_run)
 

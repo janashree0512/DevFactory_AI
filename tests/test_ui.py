@@ -25,7 +25,7 @@ def test_config(tmp_path):
         workspace_dir=tmp_path,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 
@@ -82,20 +82,18 @@ def test_missing_api_key_prevents_mock_run_in_workflow(test_config):
         workspace_dir=test_config.workspace_dir,
         project_root=test_config.project_root,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
-    mock_session = {
-        "tasks_history": [],
-        "current_result": "stale_result",
-        "agent_status": "idle"
-    }
-    with patch("streamlit.session_state", mock_session), \
-         patch("streamlit.error") as mock_err, \
-         patch("streamlit.info"):
+    mock_session = {"tasks_history": [], "current_result": "stale_result", "agent_status": "idle"}
+    with (
+        patch("streamlit.session_state", mock_session),
+        patch("streamlit.error") as mock_err,
+        patch("streamlit.info"),
+    ):
         app.run_agent_workflow(
             task="Compute primes",
             config=bad_config,
-            runtime_settings={"model_name": DEFAULT_MODEL, "require_approval": False}
+            runtime_settings={"model_name": DEFAULT_MODEL, "require_approval": False},
         )
         assert mock_session["agent_status"] == "failed"
         mock_err.assert_called_once()
@@ -107,12 +105,14 @@ def test_session_state_cleared_between_runs(test_config):
     mock_session = {
         "tasks_history": [],
         "current_result": {"stale": "data"},
-        "agent_status": "completed"
+        "agent_status": "completed",
     }
     # Mock agent.run to inspect session_state right after run_agent_workflow initializes
-    with patch("streamlit.session_state", mock_session), \
-         patch("app.CodeMateAgent") as mock_agent_cls, \
-         patch("streamlit.spinner"):
+    with (
+        patch("streamlit.session_state", mock_session),
+        patch("app.CodeMateAgent") as mock_agent_cls,
+        patch("streamlit.spinner"),
+    ):
         mock_instance = MagicMock()
         mock_result = MagicMock()
         mock_result.success = True
@@ -123,7 +123,7 @@ def test_session_state_cleared_between_runs(test_config):
         app.run_agent_workflow(
             task="New fresh task",
             config=test_config,
-            runtime_settings={"model_name": DEFAULT_MODEL, "require_approval": False}
+            runtime_settings={"model_name": DEFAULT_MODEL, "require_approval": False},
         )
         # Should record the new task and result
         assert mock_session["current_result"] == mock_result

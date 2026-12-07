@@ -49,16 +49,13 @@ SECRET_PATTERNS = [
     # Anthropic API keys (sk-ant-...)
     (re.compile(r"sk-ant-[a-zA-Z0-9_\-]{20,}", re.IGNORECASE), REDACTED_PLACEHOLDER),
     # Bearer tokens: "Bearer <token>"
-    (
-        re.compile(r"(?i)\b(bearer\s+)[a-zA-Z0-9_\-\.]{8,}\b"),
-        rf"\g<1>{REDACTED_PLACEHOLDER}"
-    ),
+    (re.compile(r"(?i)\b(bearer\s+)[a-zA-Z0-9_\-\.]{8,}\b"), rf"\g<1>{REDACTED_PLACEHOLDER}"),
     # Key-value assignments like api_key = "..." or "secret": "..." or password='...'
     (
         re.compile(
             r'(?i)([\'"]?\b(?:api[_-]?key|secret|password|token|auth[_-]?token|access[_-]?token)\b[\'"]?\s*[:=]\s*)([\'"][^\'"\r\n]{4,}[\'"]|[a-zA-Z0-9_\-]{8,})'
         ),
-        rf'\g<1>"{REDACTED_PLACEHOLDER}"'
+        rf'\g<1>"{REDACTED_PLACEHOLDER}"',
     ),
 ]
 

@@ -43,7 +43,11 @@ def main():
     print("=" * 80)
 
     cfg = load_config(strict_api_key=True)
-    masked_key = cfg.groq_api_key[:7] + "..." + cfg.groq_api_key[-4:] if len(cfg.groq_api_key) > 11 else "gsk_...xxxx"
+    masked_key = (
+        cfg.groq_api_key[:7] + "..." + cfg.groq_api_key[-4:]
+        if len(cfg.groq_api_key) > 11
+        else "gsk_...xxxx"
+    )
     print(f"Loaded config: Model={cfg.model_name}, API Key={masked_key}")
 
     run_id = "run_library_api"
@@ -64,7 +68,9 @@ def main():
         req_data = json.loads(req_json_path.read_text(encoding="utf-8"))
         is_valid, err = validate_requirements_doc(req_data)
         if is_valid:
-            print(f"[Analyst] Reusing existing artifacts: {len(req_data.get('requirements', []))} requirements.")
+            print(
+                f"[Analyst] Reusing existing artifacts: {len(req_data.get('requirements', []))} requirements."
+            )
             run_analyst = False
         else:
             print(f"[Analyst] Existing artifacts invalid ({err}). Re-running agent.")
@@ -120,7 +126,9 @@ def main():
         m_data = json.loads(manifest_json_path.read_text(encoding="utf-8"))
         is_m_valid, m_err = validate_design_manifest(m_data)
         if is_m_valid:
-            print(f"[Architect] Reusing existing artifacts: {len(m_data.get('modules', []))} modules.")
+            print(
+                f"[Architect] Reusing existing artifacts: {len(m_data.get('modules', []))} modules."
+            )
             run_architect = False
         else:
             print(f"[Architect] Existing manifest invalid ({m_err}). Re-running agent.")

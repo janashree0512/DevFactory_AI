@@ -12,6 +12,7 @@ Responsible for:
 """
 
 import json
+import re
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +26,9 @@ from devfactory.agents.base import (
     DevFactoryCodeMateAgent,
     collect_tool_calls_from_history,
     compute_honest_duration,
+    resolve_project_idea,
     safe_metric_int,
+    sync_llm_client_model,
 )
 from devfactory.artifacts.models import AgentOutcome
 from devfactory.artifacts.store import ArtifactStore
@@ -55,6 +58,70 @@ def _discover_project_files(project_dir: Path | None) -> tuple[list[str], list[s
     return src_files, test_files
 
 
+def _detect_tech_stack_and_config(
+    req_data: dict[str, Any],
+    manifest_data: dict[str, Any],
+    src_files: list[str],
+    project_dir: Path | None,
+) -> tuple[list[str], list[str]]:
+    """Derive actual project technology stack items and env configuration keys from project artifacts/code."""
+    tech_items: list[str] = ["Python 3.10+"]
+    seen_lower: set[str] = {"python 3.10+"}
+
+    def _add_tech(label: str) -> None:
+        clean = label.strip()
+        if clean and clean.lower() not in seen_lower:
+            seen_lower.add(clean.lower())
+            tech_items.append(clean)
+
+    env_vars: list[str] = []
+    seen_env: set[str] = set()
+
+    if project_dir is not None and project_dir.exists():
+        req_txt = project_dir / "requirements.txt"
+        if req_txt.exists():
+            for raw_ln in req_txt.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_ln.strip()
+                if line and not line.startswith("#") and not line.startswith("-"):
+                    pkg = re.split(r"[=<>!~\[]", line, maxsplit=1)[0].strip()
+                    if pkg:
+                        _add_tech(pkg)
+
+        for rel_f in src_files:
+            fpath = project_dir / rel_f
+            if not fpath.exists():
+                continue
+            code = fpath.read_text(encoding="utf-8", errors="replace")
+            if "sqlite3" in code:
+                _add_tech("SQLite (sqlite3)")
+            for pat in (
+                r'os\.getenv\(\s*["\']([A-Za-z0-9_]+)["\']',
+                r'os\.environ\.get\(\s*["\']([A-Za-z0-9_]+)["\']',
+                r'os\.environ\[\s*["\']([A-Za-z0-9_]+)["\']\s*\]',
+            ):
+                for m in re.findall(pat, code):
+                    if m not in seen_env:
+                        seen_env.add(m)
+                        env_vars.append(m)
+
+    for c in req_data.get("constraints", []) or []:
+        c_low = str(c).lower()
+        if "sqlite" in c_low:
+            _add_tech("SQLite")
+        elif "fastapi" in c_low:
+            _add_tech("FastAPI")
+        elif "flask" in c_low:
+            _add_tech("Flask")
+
+    if manifest_data.get("endpoints") and "fastapi" not in seen_lower and "flask" not in seen_lower:
+        first_ep = str(manifest_data["endpoints"][0]).strip().split()
+        if first_ep and first_ep[0].upper() in {"GET", "POST", "PUT", "DELETE", "PATCH"}:
+            _add_tech("REST API")
+
+    _add_tech("pytest")
+    return tech_items, env_vars
+
+
 def _build_dynamic_usage_examples(
     endpoints: list[str],
     src_files: list[str],
@@ -71,25 +138,31 @@ def _build_dynamic_usage_examples(
         if len(parts) >= 2 and parts[0].upper() in {"GET", "POST", "PUT", "DELETE", "PATCH"}:
             method = parts[0].upper()
             path = parts[1].rstrip(":,")
-            lines.extend([
-                "### Example Request",
-                "```bash",
-                f"curl -X {method} http://localhost:8000{path} -H 'Accept: application/json'",
-                "```",
-                "",
-            ])
+            lines.extend(
+                [
+                    "### Example Request",
+                    "```bash",
+                    f"curl -X {method} http://localhost:8000{path} -H 'Accept: application/json'",
+                    "```",
+                    "",
+                ]
+            )
         else:
-            lines.extend([
-                "### Example Command",
-                "```bash",
-                f"python -m src.main --help  # {first_ep}",
-                "```",
-                "",
-            ])
+            lines.extend(
+                [
+                    "### Example Command",
+                    "```bash",
+                    f"python -m src.main --help  # {first_ep}",
+                    "```",
+                    "",
+                ]
+            )
         return lines
 
-    entrypoint = "src.main" if "src/main.py" in src_files else (
-        src_files[0].removesuffix(".py").replace("/", ".") if src_files else "src.main"
+    entrypoint = (
+        "src.main"
+        if "src/main.py" in src_files
+        else (src_files[0].removesuffix(".py").replace("/", ".") if src_files else "src.main")
     )
     return [
         "### Example Execution",
@@ -106,13 +179,20 @@ def generate_project_readme(
     manifest_data: dict[str, Any],
     design_md: str,
     project_dir: Path | None = None,
+    project_idea: str = "",
 ) -> str:
     """
     Synthesize complete, project-specific README.md adhering to Gate G6 requirements.
     """
-    project_name = req_data.get("project_name", "DevFactory AI Application")
-    summary = req_data.get("summary", "Production-grade Python application generated by DevFactory AI.")
-    reqs = req_data.get("requirements", [])
+    project_name = req_data.get("project_name") or (
+        project_idea[:60] if project_idea else "DevFactory AI Application"
+    )
+    summary = (
+        req_data.get("summary") or project_idea or "Python application generated by DevFactory AI."
+    )
+    reqs = list(req_data.get("requirements", []) or []) + list(
+        req_data.get("non_functional_requirements", []) or []
+    )
     endpoints = [str(e) for e in (manifest_data.get("endpoints") or [])]
     req_map = manifest_data.get("requirement_map", {})
     src_files, actual_test_files = _discover_project_files(project_dir)
@@ -128,8 +208,10 @@ def generate_project_readme(
         for ep in endpoints
         if ep.strip()
     )
-    entrypoint_mod = "src.main" if "src/main.py" in src_files else (
-        src_files[0].removesuffix(".py").replace("/", ".") if src_files else "src.main"
+    entrypoint_mod = (
+        "src.main"
+        if "src/main.py" in src_files
+        else (src_files[0].removesuffix(".py").replace("/", ".") if src_files else "src.main")
     )
 
     lines = [
@@ -151,59 +233,113 @@ def generate_project_readme(
         r_desc = r.get("description", "")
         lines.append(f"- **{r_id} - {r_title}**: {r_desc}")
 
-    lines.extend([
-        "",
-        "## Setup & Installation",
-        "Follow these steps to set up the local development environment:",
-        "",
-        "```bash",
-        "# 1. Create and activate a Python virtual environment",
-        "python -m venv venv",
-        "# Windows",
-        ".\\venv\\Scripts\\activate",
-        "# Linux / macOS",
-        "source venv/bin/activate",
-        "",
-        "# 2. Install required dependencies",
-        "pip install -r requirements.txt",
-        "```",
-        "",
-        "## How to Run",
-        "Launch the application using Python" + (" or uvicorn:" if has_web_endpoints else ":"),
-        "",
-        "```bash",
-        f"python -m {entrypoint_mod}",
-    ])
-    if has_web_endpoints:
-        lines.extend([
+    lines.extend(
+        [
             "",
-            "# Or launch the ASGI server",
-            f"uvicorn {entrypoint_mod}:app --host 0.0.0.0 --port 8000 --reload",
-        ])
-    lines.extend([
-        "```",
-        "",
-        "## Usage Examples",
-        "",
-    ])
+            "## Technology Stack",
+        ]
+    )
+    tech_stack, env_vars = _detect_tech_stack_and_config(
+        req_data, manifest_data, src_files, project_dir
+    )
+    for item in tech_stack:
+        lines.append(f"- {item}")
+
+    lines.extend(
+        [
+            "",
+            "## Setup & Installation",
+            "Follow these steps to set up the local development environment:",
+            "",
+            "```bash",
+            "# 1. Create and activate a Python virtual environment",
+            "python -m venv venv",
+            "# Windows",
+            ".\\venv\\Scripts\\activate",
+            "# Linux / macOS",
+            "source venv/bin/activate",
+            "",
+            "# 2. Install required dependencies",
+            "pip install -r requirements.txt",
+            "```",
+            "",
+            "## Configuration",
+        ]
+    )
+    if env_vars:
+        lines.append("Set the following environment variables as needed:")
+        for ev in env_vars:
+            lines.append(f"- `{ev}`: Runtime configuration variable read by the application.")
+    else:
+        lines.append(
+            "No mandatory external environment variables are required; local storage and defaults are configured automatically."
+        )
+
+    lines.extend(
+        [
+            "",
+            "## How to Run",
+            "Launch the application using Python" + (" or uvicorn:" if has_web_endpoints else ":"),
+            "",
+            "```bash",
+            f"python -m {entrypoint_mod}",
+        ]
+    )
+    if has_web_endpoints:
+        lines.extend(
+            [
+                "",
+                "# Or launch the ASGI server",
+                f"uvicorn {entrypoint_mod}:app --host 0.0.0.0 --port 8000 --reload",
+            ]
+        )
+    lines.extend(
+        [
+            "```",
+            "",
+            "## Usage Examples",
+            "",
+        ]
+    )
     lines.extend(_build_dynamic_usage_examples(endpoints, src_files, project_name))
 
-    lines.extend([
-        "## How to Run Tests",
-        "Execute automated test suites and verify code coverage:",
-        "",
-        "```bash",
-        "# Run all pytest tests",
-        "python -m pytest tests -v",
-        "",
-        "# Run with code coverage report",
-        "python -m pytest tests --cov=src --cov-report=term-missing",
-        "```",
-        "",
-        "## Requirements Traceability Table",
-        "| Requirement ID | Title | Priority | Implemented In | Tests |",
-        "|---|---|---|---|---|",
-    ])
+    lines.extend(
+        [
+            "## How to Run Tests",
+            "Execute automated test suites and verify code coverage:",
+            "",
+            "```bash",
+            "# Run all pytest tests",
+            "python -m pytest tests -v",
+            "",
+            "# Run with code coverage report",
+            "python -m pytest tests --cov=src --cov-report=term-missing",
+            "```",
+            "",
+            "## Project Structure",
+            "```text",
+        ]
+    )
+    tree_entries = (
+        src_files
+        + available_tests
+        + (
+            ["requirements.txt"]
+            if (project_dir and (project_dir / "requirements.txt").exists())
+            else []
+        )
+    )
+    for rel_p in tree_entries or ["src/", "tests/"]:
+        lines.append(rel_p)
+    lines.extend(
+        [
+            "```",
+            "",
+            "## Requirements Traceability Table",
+            "| Requirement ID | Title | Priority | Implemented In | Tests |",
+            "|---|---|---|---|---|",
+        ]
+    )
 
     for r in reqs:
         r_id = r.get("id", "R-xxx")
@@ -220,10 +356,7 @@ def generate_project_readme(
     return "\n".join(lines)
 
 
-def generate_architecture_doc(
-    manifest_data: dict[str, Any],
-    design_md: str
-) -> str:
+def generate_architecture_doc(manifest_data: dict[str, Any], design_md: str) -> str:
     """
     Synthesize docs/ARCHITECTURE.md from design manifest and technical design notes.
     """
@@ -240,33 +373,33 @@ def generate_architecture_doc(
         "",
         "## Module Decomposition",
         "The application is decomposed into clean, single-responsibility modules:",
-        ""
+        "",
     ]
 
     for mod in modules:
         lines.append(f"- **`src/{mod}.py`**: Implementation of {mod} service layer and operations.")
 
-    lines.extend([
-        "",
-        "## Data Models",
-    ])
+    lines.extend(
+        [
+            "",
+            "## Data Models",
+        ]
+    )
     for dm in data_models:
         lines.append(f"- `{dm}`")
 
     if endpoints:
-        lines.extend([
-            "",
-            "## API Endpoints",
-        ])
+        lines.extend(
+            [
+                "",
+                "## API Endpoints",
+            ]
+        )
         for ep in endpoints:
             lines.append(f"- `{ep}`")
 
     if design_md:
-        lines.extend([
-            "",
-            "## Technical Design Notes",
-            design_md
-        ])
+        lines.extend(["", "## Technical Design Notes", design_md])
 
     lines.append("")
     return "\n".join(lines)
@@ -277,16 +410,10 @@ def create_documenter_agent(model: str = DEFAULT_MODEL) -> "DocumenterAgent":
     spec = AgentSpec(
         name="DocumenterAgent",
         system_prompt_path="devfactory/prompts/documenter.md",
-        allowed_tools=[
-            "create_file",
-            "edit_file",
-            "read_file",
-            "list_files",
-            "search_files"
-        ],
+        allowed_tools=["create_file", "edit_file", "read_file", "list_files", "search_files"],
         writable_dirs=["README.md", "docs/"],  # STRICTLY README.md and docs/ only
         model=model,
-        max_iterations=8
+        max_iterations=8,
     )
     return DocumenterAgent(spec)
 
@@ -311,10 +438,16 @@ class DocumenterAgent(BaseAgent):
                 event_logger=ctx.get("event_logger"),
                 config=ctx.get("config"),
                 llm_client=ctx.get("llm_client"),
-                state=ctx.get("state", {})
+                state=ctx.get("state", {}),
+                project_idea=ctx.get("project_idea")
+                or (ctx.get("state", {}) or {}).get("project_idea", ""),
             )
         else:
             context = ctx
+
+        project_idea = resolve_project_idea(context)
+        if project_idea and not context.project_idea:
+            context.project_idea = project_idea
 
         start_time = time.perf_counter()
         project_dir = context.store.project_dir
@@ -326,7 +459,7 @@ class DocumenterAgent(BaseAgent):
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="documenter_start",
-                details={"project_dir": str(project_dir)}
+                details={"project_dir": str(project_dir)},
             )
 
         # 1. Load artifacts: requirements.json, manifest.json, design.md
@@ -334,7 +467,9 @@ class DocumenterAgent(BaseAgent):
         req_data = json.loads(req_file.read_text(encoding="utf-8")) if req_file.exists() else {}
 
         man_file = context.store.artifacts_dir / "manifest.json"
-        manifest_data = json.loads(man_file.read_text(encoding="utf-8")) if man_file.exists() else {}
+        manifest_data = (
+            json.loads(man_file.read_text(encoding="utf-8")) if man_file.exists() else {}
+        )
 
         design_file = context.store.artifacts_dir / "design.md"
         design_md = design_file.read_text(encoding="utf-8") if design_file.exists() else ""
@@ -364,6 +499,7 @@ class DocumenterAgent(BaseAgent):
                 require_user_approval=False,
             )
             scoped_registry = self.build_scoped_registry(agent_config)
+            sync_llm_client_model(context.llm_client, self.spec.model)
             system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
             src_files, test_files = _discover_project_files(project_dir)
@@ -377,9 +513,11 @@ class DocumenterAgent(BaseAgent):
                 ][:12]
                 src_signatures.append(f"- {rel_src}: {', '.join(sigs) if sigs else '(module)'}")
 
+            idea_line = f"Project Idea: {project_idea}\n" if project_idea else ""
             doc_task = (
-                f"Generate accurate documentation for project '{req_data.get('project_name', 'Project')}'.\n\n"
-                f"Summary: {req_data.get('summary', '')}\n"
+                f"Generate accurate documentation for project '{req_data.get('project_name', project_idea or 'Project')}'.\n\n"
+                f"{idea_line}"
+                f"Summary: {req_data.get('summary', project_idea)}\n"
                 f"Requirements: {json.dumps([{'id': r.get('id'), 'title': r.get('title'), 'priority': r.get('priority')} for r in req_data.get('requirements', [])])}\n"
                 f"Endpoints: {json.dumps(manifest_data.get('endpoints', []))}\n"
                 f"Data Models: {json.dumps(manifest_data.get('data_models', []))}\n"
@@ -387,7 +525,8 @@ class DocumenterAgent(BaseAgent):
                 f"Actual Test Files: {test_files}\n\n"
                 f"INSTRUCTIONS:\n"
                 f"1. Call 'create_file' to write 'README.md' (overwrite=True) with sections: Overview, Key Features, "
-                f"Setup, Usage Examples (using ONLY real endpoints/CLI commands from above), How to Run Tests, and Requirements Traceability Table.\n"
+                f"Technology Stack, Setup & Installation, Configuration, How to Run & Usage Examples (using ONLY real endpoints/CLI commands from above), "
+                f"How to Run Tests, Project Structure, and Requirements Traceability Table.\n"
                 f"2. Call 'create_file' to write 'docs/ARCHITECTURE.md' (overwrite=True) documenting the actual modules, models, and architecture.\n"
                 f"3. Do NOT write to src/ or tests/."
             )
@@ -423,15 +562,29 @@ class DocumenterAgent(BaseAgent):
         if not readme_path.exists() or not evaluate_gate_g6(project_dir).passed:
             if not readme_path.exists():
                 readme_path.write_text(
-                    generate_project_readme(req_data, manifest_data, design_md, project_dir=project_dir),
+                    generate_project_readme(
+                        req_data,
+                        manifest_data,
+                        design_md,
+                        project_dir=project_dir,
+                        project_idea=project_idea,
+                    ),
                     encoding="utf-8",
                 )
             if not arch_path.exists():
-                arch_path.write_text(generate_architecture_doc(manifest_data, design_md), encoding="utf-8")
+                arch_path.write_text(
+                    generate_architecture_doc(manifest_data, design_md), encoding="utf-8"
+                )
             # If README exists from LLM but missed a Gate G6 section, regenerate deterministically
             if not evaluate_gate_g6(project_dir).passed:
                 readme_path.write_text(
-                    generate_project_readme(req_data, manifest_data, design_md, project_dir=project_dir),
+                    generate_project_readme(
+                        req_data,
+                        manifest_data,
+                        design_md,
+                        project_dir=project_dir,
+                        project_idea=project_idea,
+                    ),
                     encoding="utf-8",
                 )
 
@@ -462,7 +615,7 @@ class DocumenterAgent(BaseAgent):
                     "tool_calls": total_tool_calls,
                     "tool_calls_by_tool": dict(tool_calls_by_tool),
                     "duration": elapsed,
-                }
+                },
             )
 
         return AgentOutcome(
@@ -480,5 +633,5 @@ class DocumenterAgent(BaseAgent):
             correction_attempts=0,
             tool_calls=total_tool_calls,
             tool_calls_by_tool=dict(tool_calls_by_tool),
-            duration=elapsed
+            duration=elapsed,
         )

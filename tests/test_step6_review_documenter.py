@@ -39,14 +39,14 @@ def run_env(tmp_path):
         workspace_dir=store.project_dir,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=15
+        max_history_messages=15,
     )
     return {
         "run_id": run_id,
         "store": store,
         "event_logger": event_logger,
         "config": cfg,
-        "tmp_path": tmp_path
+        "tmp_path": tmp_path,
     }
 
 
@@ -64,7 +64,7 @@ class TestStep6ReviewDocumenter:
             "create_file",
             filename="src/review_patch.py",
             content="# Unauthorized modification\n",
-            approved=True
+            approved=True,
         )
         assert res["success"] is False
         assert "not found" in res["error"]
@@ -72,6 +72,7 @@ class TestStep6ReviewDocumenter:
 
         # 2. check_path_writable denies all write attempts when writable_dirs is empty
         from devfactory.agents.base import check_path_writable
+
         err = check_path_writable("src/foo.py", cfg.workspace_dir, writable_dirs=[])
         assert err is not None
         assert "Permission denied: Agent is read-only" in err
@@ -88,7 +89,7 @@ class TestStep6ReviewDocumenter:
             "create_file",
             filename="README.md",
             content="# Project Overview\n## Setup\n## Usage\n## Tests\n",
-            approved=True
+            approved=True,
         )
         assert res_readme["success"] is True
 
@@ -97,16 +98,13 @@ class TestStep6ReviewDocumenter:
             "create_file",
             filename="docs/ARCHITECTURE.md",
             content="# Architecture\n",
-            approved=True
+            approved=True,
         )
         assert res_docs["success"] is True
 
         # 3. Blocked: src/
         res_src = registry.dispatch(
-            "create_file",
-            filename="src/new_code.py",
-            content="print('blocked')\n",
-            approved=True
+            "create_file", filename="src/new_code.py", content="print('blocked')\n", approved=True
         )
         assert res_src["success"] is False
         assert "Permission denied" in res_src["error"]
@@ -116,7 +114,7 @@ class TestStep6ReviewDocumenter:
             "create_file",
             filename="tests/test_new.py",
             content="def test_x(): pass\n",
-            approved=True
+            approved=True,
         )
         assert res_tests["success"] is False
         assert "Permission denied" in res_tests["error"]
@@ -128,9 +126,19 @@ class TestStep6ReviewDocumenter:
             verdict="pass",
             summary="All clean",
             findings=[
-                ReviewFinding(id="DOC-001", severity="minor", category="documentation", description="Missing docstring"),
-                ReviewFinding(id="MAINT-001", severity="major", category="maintainability", description="High complexity")
-            ]
+                ReviewFinding(
+                    id="DOC-001",
+                    severity="minor",
+                    category="documentation",
+                    description="Missing docstring",
+                ),
+                ReviewFinding(
+                    id="MAINT-001",
+                    severity="major",
+                    category="maintainability",
+                    description="High complexity",
+                ),
+            ],
         )
         res_good = evaluate_gate_g5(good_report)
         assert res_good.passed is True
@@ -141,8 +149,13 @@ class TestStep6ReviewDocumenter:
             verdict="fail",
             summary="Security risk",
             findings=[
-                ReviewFinding(id="SEC-001", severity="critical", category="security", description="SQL injection risk")
-            ]
+                ReviewFinding(
+                    id="SEC-001",
+                    severity="critical",
+                    category="security",
+                    description="SQL injection risk",
+                )
+            ],
         )
         res_bad = evaluate_gate_g5(bad_report)
         assert res_bad.passed is False

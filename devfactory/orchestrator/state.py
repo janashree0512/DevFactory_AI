@@ -14,7 +14,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from devfactory.artifacts.store import ArtifactStore
 
@@ -71,7 +71,10 @@ def collect_stage_artifact_paths(run_dir: Path, stage_name: str) -> list[str]:
             for child in sorted(target_dir.rglob("*")):
                 if not child.is_file():
                     continue
-                if any(part in {".venv", "venv", "__pycache__", ".pytest_cache"} for part in child.parts):
+                if any(
+                    part in {".venv", "venv", "__pycache__", ".pytest_cache"}
+                    for part in child.parts
+                ):
                     continue
                 rel = str(child.relative_to(run_dir)).replace("\\", "/")
                 if rel not in seen:
@@ -83,8 +86,11 @@ def collect_stage_artifact_paths(run_dir: Path, stage_name: str) -> list[str]:
 @dataclass
 class StageState:
     """State tracking for a single pipeline stage."""
+
     name: str
-    status: str = "pending"  # "pending", "in_progress", "completed", "failed", "skipped", "paused_quota"
+    status: str = (
+        "pending"  # "pending", "in_progress", "completed", "failed", "skipped", "paused_quota"
+    )
     attempts: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -154,12 +160,82 @@ class StageState:
         )
 
 
+def compute_validation_status(
+    state_source: Union[dict[str, Any], "PipelineState"],
+) -> dict[str, Any]:
+    """
+    Distinguish clearly between artifact creation, startup verification, test passing,
+    and full end-to-end validation so unverified files are never reported as working.
+    """
+    if isinstance(state_source, PipelineState):
+        status = str(state_source.status).lower()
+        stages_map: dict[str, Any] = {k: v.to_dict() for k, v in state_source.stages.items()}
+    elif isinstance(state_source, dict):
+        status = str(state_source.get("status", "")).lower()
+        stages_map = dict(state_source.get("stages", {}) or {})
+    else:
+        status = ""
+        stages_map = {}
+
+    def _stg(name: str) -> dict[str, Any]:
+        val = stages_map.get(name, {})
+        return val if isinstance(val, dict) else {}
+
+    req_s = _stg("requirements")
+    des_s = _stg("design")
+    dev_s = _stg("development")
+    tst_s = _stg("testing")
+    dbg_s = _stg("debugging")
+    rev_s = _stg("review")
+    doc_s = _stg("documentation")
+
+    artifacts_generated = any(
+        s.get("status") == "completed" or bool(s.get("draft_artifacts"))
+        for s in (req_s, des_s, dev_s, tst_s, dbg_s, rev_s, doc_s)
+    )
+    startup_verified = dev_s.get("status") == "completed" and dev_s.get("gate_passed") is True
+    tests_passed = (tst_s.get("status") == "completed" and tst_s.get("gate_passed") is True) or (
+        dbg_s.get("status") == "completed" and dbg_s.get("gate_passed") is True
+    )
+    review_ok = rev_s.get("status") == "completed" and rev_s.get("gate_passed") is True
+    docs_ok = doc_s.get("status") == "completed" and doc_s.get("gate_passed") is True
+    fully_validated = bool(
+        status == "completed"
+        and req_s.get("gate_passed") is True
+        and des_s.get("gate_passed") is True
+        and startup_verified
+        and tests_passed
+        and review_ok
+        and docs_ok
+    )
+
+    if fully_validated:
+        verdict = "FULLY VALIDATED"
+    elif tests_passed:
+        verdict = "TESTS PASSED"
+    elif startup_verified:
+        verdict = "STARTUP VERIFIED"
+    elif artifacts_generated:
+        verdict = "ARTIFACTS GENERATED (UNVALIDATED)"
+    else:
+        verdict = "NOT VALIDATED"
+
+    return {
+        "artifacts_generated": artifacts_generated,
+        "startup_verified": startup_verified,
+        "tests_passed": tests_passed,
+        "fully_validated": fully_validated,
+        "verdict_label": verdict,
+    }
+
+
 @dataclass
 class PipelineState:
     """Global execution state for a factory run."""
+
     run_id: str
     idea: str
-    status: str = "in_progress"  # "in_progress", "completed", "failed", "stopped_budget", "stopped_approval", "paused_quota"
+    status: str = "in_progress"  # "in_progress", "completed", "failed", "stopped_budget", "stopped_approval", "paused_quota", "interrupted", "cancelled"
     current_stage: str = "requirements"
     stages: dict[str, StageState] = field(default_factory=dict)
     total_prompt_tokens: int = 0
@@ -171,6 +247,7 @@ class PipelineState:
     total_duration: float = 0.0
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    heartbeat_at: float = field(default_factory=time.time)
     stop_reason: str | None = None
     model_routing: dict[str, str] = field(default_factory=dict)
 
@@ -194,12 +271,17 @@ class PipelineState:
         self.total_tool_calls = sum(s.tool_calls for s in canonical)
         self.total_duration = round(sum(s.duration for s in canonical), 4)
 
+    def get_validation_status(self) -> dict[str, Any]:
+        """Return explicit milestone booleans distinguishing artifacts, startup, tests, and full validation."""
+        return compute_validation_status(self)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
             "idea": self.idea,
             "status": self.status,
             "current_stage": self.current_stage,
+            "validation_status": self.get_validation_status(),
             "total_prompt_tokens": self.total_prompt_tokens,
             "total_completion_tokens": self.total_completion_tokens,
             "total_tokens": self.total_tokens,
@@ -209,9 +291,10 @@ class PipelineState:
             "total_duration": round(self.total_duration, 4),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "heartbeat_at": self.heartbeat_at,
             "stop_reason": self.stop_reason,
             "model_routing": dict(self.model_routing),
-            "stages": {k: v.to_dict() for k, v in self.stages.items()}
+            "stages": {k: v.to_dict() for k, v in self.stages.items()},
         }
 
     @classmethod
@@ -251,6 +334,7 @@ class PipelineState:
             total_duration=float(data.get("total_duration", 0.0)),
             created_at=float(data.get("created_at", time.time())),
             updated_at=float(data.get("updated_at", time.time())),
+            heartbeat_at=float(data.get("heartbeat_at", data.get("updated_at", time.time()))),
             stop_reason=data.get("stop_reason"),
             model_routing=dict(data.get("model_routing", {}) or {}),
         )
@@ -258,10 +342,14 @@ class PipelineState:
     def save(self, store: ArtifactStore) -> Path:
         """Persist state.json into the run folder."""
         self.recompute_totals()
-        self.updated_at = time.time()
+        now = time.time()
+        self.updated_at = now
+        self.heartbeat_at = now
         store.run_dir.mkdir(parents=True, exist_ok=True)
         target_path = store.run_dir / "state.json"
-        target_path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        tmp_path = store.run_dir / "state.json.tmp"
+        tmp_path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        tmp_path.replace(target_path)
         return target_path
 
     @classmethod

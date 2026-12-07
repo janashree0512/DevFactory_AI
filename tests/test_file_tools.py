@@ -24,7 +24,7 @@ def test_config(tmp_path):
         workspace_dir=workspace,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 
@@ -32,7 +32,9 @@ class TestFileCreation:
     """Tests for create_file functionality and overwrite/approval safety."""
 
     def test_create_file_success(self, test_config):
-        result = create_file("hello.py", "print('Hello, World!')", approved=True, config=test_config)
+        result = create_file(
+            "hello.py", "print('Hello, World!')", approved=True, config=test_config
+        )
         assert result["success"] is True
         assert result["filename"] == "hello.py"
         assert result["bytes_written"] > 0
@@ -42,7 +44,12 @@ class TestFileCreation:
         assert target_file.read_text(encoding="utf-8") == "print('Hello, World!')"
 
     def test_create_file_nested_subdirectories(self, test_config):
-        result = create_file("src/modules/math_utils.py", "def add(a, b): return a + b", approved=True, config=test_config)
+        result = create_file(
+            "src/modules/math_utils.py",
+            "def add(a, b): return a + b",
+            approved=True,
+            config=test_config,
+        )
         assert result["success"] is True
 
         target_file = test_config.workspace_dir / "src" / "modules" / "math_utils.py"
@@ -54,7 +61,9 @@ class TestFileCreation:
         create_file("data.txt", "Original Data", approved=True, config=test_config)
 
         # Attempt to overwrite without setting overwrite=True
-        result = create_file("data.txt", "New Data", overwrite=False, approved=True, config=test_config)
+        result = create_file(
+            "data.txt", "New Data", overwrite=False, approved=True, config=test_config
+        )
         assert result["success"] is False
         assert "already exists" in result["error"]
 
@@ -76,6 +85,7 @@ class TestFileCreation:
 
     def test_create_file_new_no_approval_needed_when_flag_false(self, test_config):
         import dataclasses
+
         cfg = dataclasses.replace(test_config, require_user_approval=False)
         result = create_file("no_flag.py", "print('ok')", approved=False, config=cfg)
         assert result["success"] is True
@@ -85,7 +95,9 @@ class TestFileCreation:
         create_file("data.txt", "Original Data", approved=True, config=test_config)
 
         # Overwrite=True but approved=False
-        result = create_file("data.txt", "New Data", overwrite=True, approved=False, config=test_config)
+        result = create_file(
+            "data.txt", "New Data", overwrite=True, approved=False, config=test_config
+        )
         assert result["success"] is False
         assert result.get("approval_required") is True
         assert "requires explicit user approval" in result["error"]
@@ -97,7 +109,9 @@ class TestFileCreation:
         create_file("data.txt", "Original Data", approved=True, config=test_config)
 
         # Overwrite=True AND approved=True
-        result = create_file("data.txt", "Replaced Data", overwrite=True, approved=True, config=test_config)
+        result = create_file(
+            "data.txt", "Replaced Data", overwrite=True, approved=True, config=test_config
+        )
         assert result["success"] is True
         assert (test_config.workspace_dir / "data.txt").read_text() == "Replaced Data"
 
@@ -223,7 +237,7 @@ class TestPathTraversalSecurity:
 
         result = read_file(str(outside_file), config=test_config)
         assert result["success"] is False
-        assert ("Path traversal detected" in result["error"] or "Absolute path" in result["error"])
+        assert "Path traversal detected" in result["error"] or "Absolute path" in result["error"]
 
     def test_resolve_safe_path_empty_path(self, test_config):
         with pytest.raises(ValueError):

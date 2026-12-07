@@ -113,19 +113,21 @@ def test_all_new_static_security_and_quality_rules(tmp_path: Path):
     store, _, _ = _make_run_env(tmp_path, "run_all_static_rules")
 
     (store.artifacts_dir / "requirements.json").write_text(
-        json.dumps({
-            "project_name": "Secure API",
-            "summary": "Requires JWT Bearer authentication on API endpoints.",
-            "requirements": [
-                {
-                    "id": "R-001",
-                    "title": "JWT Login and Protected Books",
-                    "description": "Authenticate via JWT token and require auth for books endpoints.",
-                    "priority": "P0",
-                    "acceptance_criteria": ["Given no JWT When GET /books Then 401"],
-                }
-            ],
-        }),
+        json.dumps(
+            {
+                "project_name": "Secure API",
+                "summary": "Requires JWT Bearer authentication on API endpoints.",
+                "requirements": [
+                    {
+                        "id": "R-001",
+                        "title": "JWT Login and Protected Books",
+                        "description": "Authenticate via JWT token and require auth for books endpoints.",
+                        "priority": "P0",
+                        "acceptance_criteria": ["Given no JWT When GET /books Then 401"],
+                    }
+                ],
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -144,7 +146,7 @@ def test_all_new_static_security_and_quality_rules(tmp_path: Path):
         "    return hashlib.sha1(pwd.encode()).hexdigest()\n\n\n"
         "def salted_sha256_ok(password: str, salt: str) -> str:\n"
         '    """Salted check."""\n'
-        '    return hashlib.sha256((salt + password).encode()).hexdigest()\n\n\n'
+        "    return hashlib.sha256((salt + password).encode()).hexdigest()\n\n\n"
         "def get_db() -> object:\n"
         '    """Non-auth dependency."""\n'
         "    return object()\n\n\n"
@@ -168,7 +170,7 @@ def test_all_new_static_security_and_quality_rules(tmp_path: Path):
         '    return {"user": user}\n\n\n'
         "def build_sql_and_time(conn: object, name: str) -> str:\n"
         '    """SQL f-string, utcnow, bare except."""\n'
-        '    q = f"SELECT * FROM items WHERE name = \'{name}\'"\n'
+        "    q = f\"SELECT * FROM items WHERE name = '{name}'\"\n"
         "    try:\n"
         "        _ = conn\n"
         "    except:\n"
@@ -190,11 +192,17 @@ def test_all_new_static_security_and_quality_rules(tmp_path: Path):
     assert any("md5" in f.description.lower() for f in majors)
     assert any("sha1" in f.description.lower() for f in majors)
     assert any("depends(lambda" in f.description.lower() for f in majors)
-    assert any("list_items" in f.description and "authentication dependency" in f.description for f in majors)
+    assert any(
+        "list_items" in f.description and "authentication dependency" in f.description
+        for f in majors
+    )
     # Protected route and /health must NOT be flagged for missing auth; salted hash must NOT be flagged
     assert not any("list_protected" in f.description for f in majors)
     assert not any("def health" in f.description or "GET /health" in f.description for f in majors)
-    assert not any("salted_sha256_ok" in f.description or "unsalted sha256" in f.description.lower() for f in majors)
+    assert not any(
+        "salted_sha256_ok" in f.description or "unsalted sha256" in f.description.lower()
+        for f in majors
+    )
 
     assert any("utcnow" in f.description.lower() for f in minors)
     assert any("bare 'except:'" in f.description.lower() for f in minors)
@@ -206,7 +214,10 @@ def test_llm_review_pass_uses_readonly_tools_cites_file_line_and_deduplicates(tm
     merges with static findings, deduplicates overlapping items, and drops uncited findings.
     """
     store, el, cfg = _make_run_env(tmp_path, "run_llm_review_merge")
-    shutil.copy2(ROOT_DIR / "runs" / "run_library_api" / "project" / "src" / "auth.py", store.project_dir / "src" / "auth.py")
+    shutil.copy2(
+        ROOT_DIR / "runs" / "run_library_api" / "project" / "src" / "auth.py",
+        store.project_dir / "src" / "auth.py",
+    )
 
     llm_payload = {
         "verdict": "fail",
@@ -246,14 +257,20 @@ def test_llm_review_pass_uses_readonly_tools_cites_file_line_and_deduplicates(tm
     mock_llm.chat.side_effect = [
         LLMResponse(
             content=None,
-            tool_calls=[ToolCallRequest(id="tc_ls", tool_name="list_files", arguments={"directory": "src"})],
+            tool_calls=[
+                ToolCallRequest(id="tc_ls", tool_name="list_files", arguments={"directory": "src"})
+            ],
             prompt_tokens=100,
             completion_tokens=20,
             total_tokens=120,
         ),
         LLMResponse(
             content=None,
-            tool_calls=[ToolCallRequest(id="tc_rd", tool_name="read_file", arguments={"filename": "src/auth.py"})],
+            tool_calls=[
+                ToolCallRequest(
+                    id="tc_rd", tool_name="read_file", arguments={"filename": "src/auth.py"}
+                )
+            ],
             prompt_tokens=120,
             completion_tokens=25,
             total_tokens=145,
@@ -271,15 +288,17 @@ def test_llm_review_pass_uses_readonly_tools_cites_file_line_and_deduplicates(tm
     assert reviewer.spec.writable_dirs == []
     assert set(reviewer.spec.allowed_tools) == {"read_file", "list_files", "search_files"}
 
-    outcome = reviewer.run(AgentContext(
-        run_id=store.run_id,
-        task="Review src/",
-        store=store,
-        stage="review",
-        event_logger=el,
-        config=cfg,
-        llm_client=mock_llm,
-    ))
+    outcome = reviewer.run(
+        AgentContext(
+            run_id=store.run_id,
+            task="Review src/",
+            store=store,
+            stage="review",
+            event_logger=el,
+            config=cfg,
+            llm_client=mock_llm,
+        )
+    )
 
     report = ReviewReport.from_dict(outcome.artifacts["review_report"])
     assert outcome.artifacts["deterministic"] is False
@@ -293,7 +312,9 @@ def test_llm_review_pass_uses_readonly_tools_cites_file_line_and_deduplicates(tm
     assert len(line_37_findings) == 1
 
     # Distinct cited LLM finding at src/auth.py:113 is preserved
-    assert any(f.id == "LLM-NEW" and f.file == "src/auth.py" and f.line == 113 for f in report.findings)
+    assert any(
+        f.id == "LLM-NEW" and f.file == "src/auth.py" and f.line == 113 for f in report.findings
+    )
 
     # Uncited finding was dropped cleanly
     assert not any("General code style warning" in f.description for f in report.findings)
@@ -301,13 +322,33 @@ def test_llm_review_pass_uses_readonly_tools_cites_file_line_and_deduplicates(tm
 
     # Unit check on merge_and_deduplicate_findings directly
     dedup = merge_and_deduplicate_findings(
-        [ReviewFinding(id="S-1", severity="critical", category="security", description="SQL f-string risk", file="src/a.py", line=10)],
-        [ReviewFinding(id="L-1", severity="critical", category="security", description="SQL f-string risk", file="src/a.py", line=10)],
+        [
+            ReviewFinding(
+                id="S-1",
+                severity="critical",
+                category="security",
+                description="SQL f-string risk",
+                file="src/a.py",
+                line=10,
+            )
+        ],
+        [
+            ReviewFinding(
+                id="L-1",
+                severity="critical",
+                category="security",
+                description="SQL f-string risk",
+                file="src/a.py",
+                line=10,
+            )
+        ],
     )
     assert len(dedup) == 1
 
 
-def test_g5_critical_triggers_developer_then_tester_and_majors_appear_in_known_issues(tmp_path: Path):
+def test_g5_critical_triggers_developer_then_tester_and_majors_appear_in_known_issues(
+    tmp_path: Path,
+):
     """
     Critical finding triggers Developer once -> Tester re-run -> Reviewer re-check.
     Remaining MAJOR findings pass G5 and appear explicitly under Known Issues in RUN_REPORT.md.
@@ -316,28 +357,36 @@ def test_g5_critical_triggers_developer_then_tester_and_majors_appear_in_known_i
     store, el, cfg = _make_run_env(tmp_path, run_id)
 
     (store.artifacts_dir / "requirements.json").write_text(
-        json.dumps({
-            "project_name": "Auth Demo",
-            "summary": "Auth service",
-            "requirements": [{
-                "id": "R-001", "title": "Hash Password", "description": "Hash passwords",
-                "priority": "P0", "acceptance_criteria": ["Given pw When hashed Then stored"],
-            }],
-        }),
+        json.dumps(
+            {
+                "project_name": "Auth Demo",
+                "summary": "Auth service",
+                "requirements": [
+                    {
+                        "id": "R-001",
+                        "title": "Hash Password",
+                        "description": "Hash passwords",
+                        "priority": "P0",
+                        "acceptance_criteria": ["Given pw When hashed Then stored"],
+                    }
+                ],
+            }
+        ),
         encoding="utf-8",
     )
     (store.artifacts_dir / "manifest.json").write_text(
-        json.dumps({
-            "modules": ["app"], "files": ["src/app.py", "tests/test_app.py"],
-            "endpoints": [], "requirement_map": {"R-001": ["src/app.py"]},
-        }),
+        json.dumps(
+            {
+                "modules": ["app"],
+                "files": ["src/app.py", "tests/test_app.py"],
+                "endpoints": [],
+                "requirement_map": {"R-001": ["src/app.py"]},
+            }
+        ),
         encoding="utf-8",
     )
     (store.project_dir / "src" / "app.py").write_text(
-        '"""Auth helpers."""\n\n\n'
-        "def ok() -> int:\n"
-        '    """Return 1."""\n'
-        "    return 1\n",
+        '"""Auth helpers."""\n\n\ndef ok() -> int:\n    """Return 1."""\n    return 1\n',
         encoding="utf-8",
     )
     (store.project_dir / "tests").mkdir(parents=True, exist_ok=True)
@@ -355,24 +404,43 @@ def test_g5_critical_triggers_developer_then_tester_and_majors_appear_in_known_i
     (store.project_dir / "docs").mkdir(parents=True, exist_ok=True)
     (store.project_dir / "docs" / "ARCHITECTURE.md").write_text("# Arch\nOK\n", encoding="utf-8")
 
-    passing_test = {"total": 1, "passed": 1, "failed": 0, "failures": [], "coverage": 95.0, "summary": "1 passed"}
+    passing_test = {
+        "total": 1,
+        "passed": 1,
+        "failed": 0,
+        "failures": [],
+        "coverage": 95.0,
+        "summary": "1 passed",
+    }
     crit_report = {
         "verdict": "fail",
         "summary": "Critical secret fallback found",
-        "findings": [{
-            "id": "SEC-001", "severity": "critical", "category": "security",
-            "description": "Hardcoded secret fallback in os.getenv('SECRET_KEY', 'abc')",
-            "file": "src/app.py", "line": 4, "recommendation": "Remove literal default.",
-        }],
+        "findings": [
+            {
+                "id": "SEC-001",
+                "severity": "critical",
+                "category": "security",
+                "description": "Hardcoded secret fallback in os.getenv('SECRET_KEY', 'abc')",
+                "file": "src/app.py",
+                "line": 4,
+                "recommendation": "Remove literal default.",
+            }
+        ],
     }
     major_only_report = {
         "verdict": "needs_revision",
         "summary": "Zero criticals, 1 major weak hash finding",
-        "findings": [{
-            "id": "CRYPTO-001", "severity": "major", "category": "security",
-            "description": "Weak password hashing: unsalted sha256",
-            "file": "src/app.py", "line": 12, "recommendation": "Use bcrypt or scrypt.",
-        }],
+        "findings": [
+            {
+                "id": "CRYPTO-001",
+                "severity": "major",
+                "category": "security",
+                "description": "Weak password hashing: unsalted sha256",
+                "file": "src/app.py",
+                "line": 12,
+                "recommendation": "Use bcrypt or scrypt.",
+            }
+        ],
     }
 
     # Verify G5 rejects critical and passes major-only (preserving major_findings in details)
@@ -384,11 +452,27 @@ def test_g5_critical_triggers_developer_then_tester_and_majors_appear_in_known_i
 
     def write_major_review_on_recheck(*args, **kwargs):
         store.save_json("review.json", major_only_report)
-        return AgentOutcome(success=True, tokens=60, prompt_tokens=40, completion_tokens=20, iterations=1, duration=0.2, artifacts={"review_report": major_only_report})
+        return AgentOutcome(
+            success=True,
+            tokens=60,
+            prompt_tokens=40,
+            completion_tokens=20,
+            iterations=1,
+            duration=0.2,
+            artifacts={"review_report": major_only_report},
+        )
 
     def write_crit_review_first(*args, **kwargs):
         store.save_json("review.json", crit_report)
-        return AgentOutcome(success=False, tokens=50, prompt_tokens=30, completion_tokens=20, iterations=1, duration=0.2, artifacts={"review_report": crit_report})
+        return AgentOutcome(
+            success=False,
+            tokens=50,
+            prompt_tokens=30,
+            completion_tokens=20,
+            iterations=1,
+            duration=0.2,
+            artifacts={"review_report": crit_report},
+        )
 
     rev_calls = 0
 
@@ -407,12 +491,26 @@ def test_g5_critical_triggers_developer_then_tester_and_majors_appear_in_known_i
         patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as mrev,
         patch("devfactory.orchestrator.pipeline.create_documenter_agent") as mdoc,
     ):
-        mr.return_value.run.return_value = AgentOutcome(success=True, tokens=40, iterations=1, duration=0.1)
-        md.return_value.run.return_value = AgentOutcome(success=True, tokens=40, iterations=1, duration=0.1)
-        mdev.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        mtst.return_value.run.return_value = AgentOutcome(success=True, tokens=30, iterations=1, duration=0.1, artifacts={"test_report": passing_test})
+        mr.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=40, iterations=1, duration=0.1
+        )
+        md.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=40, iterations=1, duration=0.1
+        )
+        mdev.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        mtst.return_value.run.return_value = AgentOutcome(
+            success=True,
+            tokens=30,
+            iterations=1,
+            duration=0.1,
+            artifacts={"test_report": passing_test},
+        )
         mrev.return_value.run.side_effect = rev_side_effect
-        mdoc.return_value.run.return_value = AgentOutcome(success=True, tokens=0, iterations=1, duration=0.05)
+        mdoc.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=0, iterations=1, duration=0.05
+        )
 
         pipeline = FactoryPipeline(
             config=PipelineConfig(idea="Auth Demo", run_id=run_id, approve_stages=False),

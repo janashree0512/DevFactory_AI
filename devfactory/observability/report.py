@@ -15,7 +15,7 @@ from typing import Union
 from devfactory.artifacts.store import ArtifactStore
 from devfactory.observability.metrics import RunMetrics, collect_run_metrics
 from devfactory.observability.redaction import redact_secrets
-from devfactory.orchestrator.state import STAGES
+from devfactory.orchestrator.state import STAGES, compute_validation_status
 
 
 def _fmt_dur(dur: float) -> str:
@@ -55,7 +55,29 @@ def generate_run_report(
     lines.append(f"# DevFactory AI - Run Report: `{run_id}`")
     lines.append("")
     lines.append(f"**Product Idea**: {idea}")
-    lines.append(f"**Run Status**: `{status_str}` | **Total Duration**: {dur_str} | **Total Tokens**: {metrics.total_tokens} | **Iterations**: {metrics.total_iterations}")
+    lines.append(
+        f"**Run Status**: `{status_str}` | **Total Duration**: {dur_str} | **Total Tokens**: {metrics.total_tokens} | **Iterations**: {metrics.total_iterations}"
+    )
+    val_status = compute_validation_status(
+        {
+            "status": metrics.status,
+            "stages": {
+                k: {
+                    "status": sm.status,
+                    "gate_passed": sm.gate_passed,
+                    "draft_artifacts": sm.draft_artifacts,
+                }
+                for k, sm in metrics.stages.items()
+            },
+        }
+    )
+    lines.append(
+        f"**Validation Status**: `{val_status['verdict_label']}` — "
+        f"Artifacts Generated: {'Yes' if val_status['artifacts_generated'] else 'No'} | "
+        f"Startup Verified (G3): {'Yes' if val_status['startup_verified'] else 'No'} | "
+        f"Tests Passed (G4): {'Yes' if val_status['tests_passed'] else 'No'} | "
+        f"Fully Validated (G1-G6): {'Yes' if val_status['fully_validated'] else 'No'}"
+    )
     lines.append("")
 
     # 1b. Model Routing Summary
@@ -67,7 +89,7 @@ def generate_run_report(
         for stg_name in STAGES:
             sm = metrics.stages.get(stg_name)
             routed_mdl = metrics.model_routing.get(stg_name, "-")
-            actual_mdl = (sm.model if sm and sm.model else "-")
+            actual_mdl = sm.model if sm and sm.model else "-"
             note = (
                 "Fallback switched"
                 if (routed_mdl != "-" and actual_mdl != "-" and routed_mdl != actual_mdl)
@@ -130,7 +152,9 @@ def generate_run_report(
     # 4. Metrics Table
     lines.append("## Resource & Performance Metrics")
     lines.append("")
-    lines.append("| Stage / Agent | Model | Prompt Tokens | Completion Tokens | Total Tokens | Duration | Iterations | Correction Attempts | Tool Calls |")
+    lines.append(
+        "| Stage / Agent | Model | Prompt Tokens | Completion Tokens | Total Tokens | Duration | Iterations | Correction Attempts | Tool Calls |"
+    )
     lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
     for stg_name in STAGES:
         sm = metrics.stages.get(stg_name)
@@ -174,7 +198,11 @@ def generate_run_report(
             status_disp = "Failed"
         else:
             status_disp = "Not Evaluated"
-        msg = (sm.gate_message if sm and sm.gate_message else (sm.error if sm and sm.error else "No gate execution recorded."))
+        msg = (
+            sm.gate_message
+            if sm and sm.gate_message
+            else (sm.error if sm and sm.error else "No gate execution recorded.")
+        )
         msg_clean = msg.replace("\n", " ").replace("|", "\\|")
         lines.append(f"| `{gid}` | {gname} | `{gstage}` | {status_disp} | {msg_clean} |")
     lines.append("")
@@ -199,12 +227,14 @@ def generate_run_report(
             total_t = tr_data.get("total", 0)
             passed_t = tr_data.get("passed", 0)
             failed_t = tr_data.get("failed", 0)
+            skipped_t = tr_data.get("skipped", 0)
             cov = float(tr_data.get("coverage", 0.0))
             summary_msg = tr_data.get("summary", "")
 
             lines.append(f"- **Total Tests**: {total_t}")
             lines.append(f"- **Passed**: {passed_t}")
             lines.append(f"- **Failed**: {failed_t}")
+            lines.append(f"- **Skipped**: {skipped_t}")
             lines.append(f"- **Code Coverage**: {cov:.1f}%")
             lines.append(f"- **Summary**: {summary_msg}")
 
@@ -214,7 +244,9 @@ def generate_run_report(
                 lines.append("### Failed Tests Detail")
                 for fail in failures:
                     test_n = fail.get("test", "Unknown Test")
-                    err_snip = fail.get("traceback_summary") or fail.get("traceback") or "No traceback"
+                    err_snip = (
+                        fail.get("traceback_summary") or fail.get("traceback") or "No traceback"
+                    )
                     lines.append(f"- **`{test_n}`**:")
                     lines.append(f"  ```text\n  {err_snip}\n  ```")
 
@@ -255,7 +287,9 @@ def generate_run_report(
             lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
             for e in entries:
                 t_str = "<br>".join(e.get("tests", [])) or "None"
-                lines.append(f"| `{e.get('requirement_id')}` | {e.get('title')} | `{e.get('design_module')}` | `{e.get('source_file')}` | {t_str} | {e.get('status')} |")
+                lines.append(
+                    f"| `{e.get('requirement_id')}` | {e.get('title')} | `{e.get('design_module')}` | `{e.get('source_file')}` | {t_str} | {e.get('status')} |"
+                )
         except Exception:
             lines.append("_Failed to render traceability.json_")
     else:
@@ -277,22 +311,32 @@ def generate_run_report(
                 lines.append("")
             findings = rev_data.get("findings", [])
             if findings:
-                crit_count = sum(1 for f in findings if str(f.get("severity")).lower() == "critical")
+                crit_count = sum(
+                    1 for f in findings if str(f.get("severity")).lower() == "critical"
+                )
                 maj_count = sum(1 for f in findings if str(f.get("severity")).lower() == "major")
                 min_count = sum(1 for f in findings if str(f.get("severity")).lower() == "minor")
 
-                lines.append(f"**Findings Summary**: {crit_count} Critical, {maj_count} Major, {min_count} Minor")
+                lines.append(
+                    f"**Findings Summary**: {crit_count} Critical, {maj_count} Major, {min_count} Minor"
+                )
                 lines.append("")
                 lines.append("| File | Line | Severity | Message |")
                 lines.append("| :--- | :--- | :--- | :--- |")
                 for fn in findings:
                     sev = str(fn.get("severity", "minor")).upper()
                     desc = str(fn.get("description") or fn.get("message") or "").replace("|", "/")
-                    lines.append(f"| `{fn.get('file')}` | {fn.get('line', '-')} | `{sev}` | {desc} |")
+                    lines.append(
+                        f"| `{fn.get('file')}` | {fn.get('line', '-')} | `{sev}` | {desc} |"
+                    )
             elif g5_passed:
-                lines.append("No security or maintainability issues identified. Clean code review scan.")
+                lines.append(
+                    "No security or maintainability issues identified. Clean code review scan."
+                )
             else:
-                lines.append("Zero findings listed in draft `review.json`, but Gate G5 has not passed.")
+                lines.append(
+                    "Zero findings listed in draft `review.json`, but Gate G5 has not passed."
+                )
         except Exception as exc:
             lines.append(f"_Error parsing review.json: {exc}_")
     else:
@@ -316,7 +360,9 @@ def generate_run_report(
                 and metrics.stages["debugging"].gate_passed is True
             ):
                 continue
-            issues.append(f"**Stage `{stg_name}` Gate Failure**: {sm.gate_message or 'Gate check failed'}")
+            issues.append(
+                f"**Stage `{stg_name}` Gate Failure**: {sm.gate_message or 'Gate check failed'}"
+            )
         if sm.draft_artifacts:
             issues.append(
                 f"**Stage `{stg_name}` Draft Artifacts (Not Gate-Verified)**: {', '.join(f'`{p}`' for p in sm.draft_artifacts)}"
@@ -342,7 +388,11 @@ def generate_run_report(
             for fn in rev_data.get("findings", []):
                 sev_raw = str(fn.get("severity", "")).lower()
                 if sev_raw in {"critical", "major"}:
-                    loc = f"{fn.get('file')}:{fn.get('line')}" if fn.get("line") else str(fn.get("file") or "-")
+                    loc = (
+                        f"{fn.get('file')}:{fn.get('line')}"
+                        if fn.get("line")
+                        else str(fn.get("file") or "-")
+                    )
                     desc = fn.get("description") or fn.get("message") or ""
                     rec = fn.get("recommendation")
                     entry = f"**Review Finding ({sev_raw.upper()})** at `{loc}`: {desc}"

@@ -36,7 +36,7 @@ def test_llm_client_tool_schema_generation(tmp_path):
         workspace_dir=tmp_path,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
     reg = create_default_registry(config=test_cfg)
     client = GroqClient(config=test_cfg)
@@ -58,7 +58,7 @@ def test_agent_controller_initialization(tmp_path):
         workspace_dir=tmp_path,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
     agent_inst = CodeMateAgent(config=test_cfg)
     agent_inst.initialize_session("Write a bubble sort algorithm")

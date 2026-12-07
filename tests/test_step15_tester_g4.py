@@ -55,13 +55,15 @@ def _make_run_env(tmp_path: Path, run_id: str) -> tuple[ArtifactStore, EventLogg
 def _seed_requirements(store: ArtifactStore, rids: list[str]) -> None:
     reqs = []
     for rid in rids:
-        reqs.append({
-            "id": rid,
-            "title": f"Requirement {rid}",
-            "description": f"Behavior for {rid}",
-            "priority": "P0",
-            "acceptance_criteria": [f"Given setup When {rid} endpoint called Then 200 OK"],
-        })
+        reqs.append(
+            {
+                "id": rid,
+                "title": f"Requirement {rid}",
+                "description": f"Behavior for {rid}",
+                "priority": "P0",
+                "acceptance_criteria": [f"Given setup When {rid} endpoint called Then 200 OK"],
+            }
+        )
     (store.artifacts_dir / "requirements.json").write_text(
         json.dumps({"project_name": "Demo API", "summary": "API", "requirements": reqs}),
         encoding="utf-8",
@@ -69,14 +71,31 @@ def _seed_requirements(store: ArtifactStore, rids: list[str]) -> None:
 
 
 def _seed_manifest(store: ArtifactStore, files: list[str]) -> None:
+    req_map: dict[str, list[str]] = {"R-001": ["src/app.py"]}
+    req_file = store.artifacts_dir / "requirements.json"
+    if req_file.is_file():
+        try:
+            req_doc = json.loads(req_file.read_text(encoding="utf-8"))
+            reqs = req_doc.get("requirements", []) or []
+            mapped = {
+                r["id"]: ["src/app.py"]
+                for r in reqs
+                if isinstance(r, dict) and r.get("id")
+            }
+            if mapped:
+                req_map = mapped
+        except Exception:
+            pass
     (store.artifacts_dir / "manifest.json").write_text(
-        json.dumps({
-            "modules": ["app"],
-            "files": files,
-            "endpoints": [],
-            "data_models": [],
-            "requirement_map": {"R-001": ["src/app.py"]},
-        }),
+        json.dumps(
+            {
+                "modules": ["app"],
+                "files": files,
+                "endpoints": [],
+                "data_models": [],
+                "requirement_map": req_map,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -104,7 +123,9 @@ def test_vacuous_test_file_rejected_by_static_check_and_g4(tmp_path: Path):
     store, _, _ = _make_run_env(tmp_path, "run_vacuity")
     _seed_requirements(store, ["R-001", "R-002", "R-003", "R-004"])
     _seed_manifest(store, ["src/app.py", "tests/test_vacuous.py"])
-    (store.project_dir / "src" / "app.py").write_text("def fn(): return {'ok': True}\n", encoding="utf-8")
+    (store.project_dir / "src" / "app.py").write_text(
+        "def fn(): return {'ok': True}\n", encoding="utf-8"
+    )
 
     (store.project_dir / "tests" / "test_vacuous.py").write_text(
         "import pytest\n\n"
@@ -197,7 +218,9 @@ def test_g4_coverage_80_configurable_and_manifest_test_files_exist(tmp_path: Pat
     store, _, _ = _make_run_env(tmp_path, "run_cov_and_files")
     _seed_requirements(store, ["R-001"])
     _seed_manifest(store, ["src/app.py", "tests/test_api.py", "tests/test_missing_extra.py"])
-    (store.project_dir / "src" / "app.py").write_text("def add(a, b): return a + b\n", encoding="utf-8")
+    (store.project_dir / "src" / "app.py").write_text(
+        "def add(a, b): return a + b\n", encoding="utf-8"
+    )
     (store.project_dir / "tests" / "test_api.py").write_text(
         "from src.app import add\n\n"
         "def test_r001_add():\n"
@@ -317,7 +340,13 @@ def test_g4_failure_feeds_tester_once_and_recovers_before_debugger(tmp_path: Pat
                 completion_tokens=60,
                 total_tokens=210,
             )
-        return LLMResponse(content="Tests written.", tool_calls=[], prompt_tokens=20, completion_tokens=5, total_tokens=25)
+        return LLMResponse(
+            content="Tests written.",
+            tool_calls=[],
+            prompt_tokens=20,
+            completion_tokens=5,
+            total_tokens=25,
+        )
 
     mock_llm.chat.side_effect = tester_chat
 
@@ -329,14 +358,26 @@ def test_g4_failure_feeds_tester_once_and_recovers_before_debugger(tmp_path: Pat
         patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as mrev,
         patch("devfactory.orchestrator.pipeline.create_documenter_agent") as mdoc,
     ):
-        mr.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        md.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        mdev.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        mrev.return_value.run.return_value = AgentOutcome(success=True, tokens=0, iterations=1, duration=0.05)
-        mdoc.return_value.run.return_value = AgentOutcome(success=True, tokens=0, iterations=1, duration=0.05)
+        mr.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        md.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        mdev.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        mrev.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=0, iterations=1, duration=0.05
+        )
+        mdoc.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=0, iterations=1, duration=0.05
+        )
 
         pipeline = FactoryPipeline(
-            config=PipelineConfig(idea="Calc", run_id=run_id, approve_stages=False, max_debug_cycles=2),
+            config=PipelineConfig(
+                idea="Calc", run_id=run_id, approve_stages=False, max_debug_cycles=2
+            ),
             store=store,
             event_logger=el,
             llm_client=mock_llm,
@@ -421,7 +462,9 @@ def test_g4_failure_feeds_tester_once_then_debugger_loop_fixes_src(tmp_path: Pat
                 completion_tokens=40,
                 total_tokens=140,
             )
-        return LLMResponse(content="Done.", tool_calls=[], prompt_tokens=20, completion_tokens=5, total_tokens=25)
+        return LLMResponse(
+            content="Done.", tool_calls=[], prompt_tokens=20, completion_tokens=5, total_tokens=25
+        )
 
     mock_llm.chat.side_effect = mock_chat
 
@@ -432,14 +475,26 @@ def test_g4_failure_feeds_tester_once_then_debugger_loop_fixes_src(tmp_path: Pat
         patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as mrev,
         patch("devfactory.orchestrator.pipeline.create_documenter_agent") as mdoc,
     ):
-        mr.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        md.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        mdev.return_value.run.return_value = AgentOutcome(success=True, tokens=50, iterations=1, duration=0.1)
-        mrev.return_value.run.return_value = AgentOutcome(success=True, tokens=0, iterations=1, duration=0.05)
-        mdoc.return_value.run.return_value = AgentOutcome(success=True, tokens=0, iterations=1, duration=0.05)
+        mr.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        md.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        mdev.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=50, iterations=1, duration=0.1
+        )
+        mrev.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=0, iterations=1, duration=0.05
+        )
+        mdoc.return_value.run.return_value = AgentOutcome(
+            success=True, tokens=0, iterations=1, duration=0.05
+        )
 
         pipeline = FactoryPipeline(
-            config=PipelineConfig(idea="Calc", run_id=run_id, approve_stages=False, max_debug_cycles=2),
+            config=PipelineConfig(
+                idea="Calc", run_id=run_id, approve_stages=False, max_debug_cycles=2
+            ),
             store=store,
             event_logger=el,
             llm_client=mock_llm,
@@ -453,3 +508,131 @@ def test_g4_failure_feeds_tester_once_then_debugger_loop_fixes_src(tmp_path: Pat
     assert final_state.stages["debugging"].status == "completed"
     assert final_state.stages["debugging"].gate_passed is True
     assert final_state.stages["debugging"].agent_invoked is True
+
+
+def test_compact_python_context_strips_docstrings_but_keeps_tail_functions():
+    """_compact_python_context removes docstrings/comments while preserving bottom functions."""
+    from devfactory.agents.testing import _compact_python_context
+
+    sample = (
+        '"""Very long module docstring.\n' + ("details\n" * 60) + '"""\n\n'
+        "# divider comment\n"
+        "def first_fn(x: int) -> int:\n"
+        '    """First doc."""\n'
+        "    return x + 1\n\n"
+        "def tail_summary_fn() -> str:\n"
+        '    """Tail doc."""\n'
+        '    return "weekly"\n'
+    )
+    compact = _compact_python_context(sample, max_chars=4200)
+    assert "Very long module docstring" not in compact
+    assert "# divider comment" not in compact
+    assert "def first_fn(x: int) -> int:" in compact
+    assert "def tail_summary_fn() -> str:" in compact
+
+
+def test_tester_preserves_existing_valid_tests_and_focuses_on_missing_files(tmp_path: Path):
+    """TesterAgent preserves existing valid test files and generates only missing ones with write-only tools."""
+    from devfactory.agents.base import AgentContext
+    from devfactory.agents.testing import create_tester_agent
+
+    store, el, cfg = _make_run_env(tmp_path, "run_focused_tester")
+    store.save_json(
+        "requirements",
+        {
+            "project_name": "HabitApp",
+            "summary": "Track habits",
+            "requirements": [
+                {
+                    "id": "R-001",
+                    "title": "Add habit",
+                    "description": "Add habit",
+                    "priority": "P0",
+                    "acceptance_criteria": ["Given name, adds habit"],
+                }
+            ],
+        },
+    )
+    store.save_json(
+        "manifest",
+        {
+            "modules": ["models", "db"],
+            "files": ["src/models.py", "src/db.py", "tests/test_models.py", "tests/test_db.py"],
+            "requirement_map": {"R-001": ["src/db.py", "tests/test_db.py"]},
+        },
+    )
+    (store.project_dir / "src").mkdir(parents=True, exist_ok=True)
+    (store.project_dir / "src" / "models.py").write_text(
+        'class Habit:\n    def __init__(self, name: str):\n        self.name = name\n',
+        encoding="utf-8",
+    )
+    (store.project_dir / "src" / "db.py").write_text(
+        'def add_habit(name: str) -> str:\n    return name\n',
+        encoding="utf-8",
+    )
+    (store.project_dir / "tests").mkdir(parents=True, exist_ok=True)
+    existing_models_test = (
+        'from src.models import Habit\n\n\n'
+        'def test_r001_model_init():\n'
+        '    """[R-001] Preserved test."""\n'
+        '    assert Habit("Run").name == "Run"\n'
+    )
+    models_test_path = store.project_dir / "tests" / "test_models.py"
+    models_test_path.write_text(existing_models_test, encoding="utf-8")
+
+    observed_tools: list[list[str]] = []
+    observed_prompts: list[str] = []
+
+    def mock_chat(messages, tools=None, temperature=0.2):
+        tool_names = [t["function"]["name"] for t in (tools or [])]
+        observed_tools.append(tool_names)
+        observed_prompts.append(str(messages[1]["content"]))
+        return LLMResponse(
+            content=None,
+            tool_calls=[
+                ToolCallRequest(
+                    id="tc_db",
+                    tool_name="create_file",
+                    arguments={
+                        "filename": "tests/test_db.py",
+                        "content": (
+                            'from src.db import add_habit\n\n\n'
+                            'def test_r001_db_add():\n'
+                            '    """[R-001] DB add."""\n'
+                            '    assert add_habit("Run") == "Run"\n'
+                        ),
+                        "overwrite": True,
+                    },
+                )
+            ],
+            prompt_tokens=120,
+            completion_tokens=40,
+            total_tokens=160,
+        )
+
+    mock_llm = MagicMock()
+    mock_llm.format_tool_schema.side_effect = lambda reg: reg.get_groq_schemas()
+    mock_llm.chat.side_effect = mock_chat
+
+    tester = create_tester_agent()
+    assert tester.spec.max_iterations <= 8
+    outcome = tester.run(
+        AgentContext(
+            run_id="run_focused_tester",
+            task="Generate missing tests",
+            store=store,
+            stage="testing",
+            event_logger=el,
+            config=cfg,
+            llm_client=mock_llm,
+        )
+    )
+
+    assert outcome.success is True
+    assert mock_llm.chat.call_count == 1
+    assert len(observed_prompts) == 1
+    assert "tests/test_db.py" in observed_prompts[0]
+    assert "tests/test_models.py" not in observed_prompts[0]
+    assert sorted(observed_tools[0]) == ["create_file", "edit_file"]
+    assert models_test_path.read_text(encoding="utf-8") == existing_models_test
+    assert (store.project_dir / "tests" / "test_db.py").exists()

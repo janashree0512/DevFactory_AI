@@ -18,6 +18,7 @@ from devfactory.observability.redaction import sanitize_data
 @dataclass
 class DevFactoryEvent:
     """Represents a single immutable runtime event in an SDLC execution run."""
+
     timestamp: str
     run_id: str
     stage: str
@@ -39,7 +40,7 @@ class DevFactoryEvent:
             stage=str(data.get("stage", "")),
             agent=str(data.get("agent", "")),
             event_type=str(data.get("event_type", "")),
-            details=dict(data.get("details", {}))
+            details=dict(data.get("details", {})),
         )
 
 
@@ -59,11 +60,7 @@ class EventLogger:
         self.events_file.parent.mkdir(parents=True, exist_ok=True)
 
     def log(
-        self,
-        stage: str,
-        agent: str,
-        event_type: str,
-        details: dict[str, Any] | None = None
+        self, stage: str, agent: str, event_type: str, details: dict[str, Any] | None = None
     ) -> DevFactoryEvent:
         """
         Append an event to the events.jsonl file and return the created event instance.
@@ -76,7 +73,7 @@ class EventLogger:
             stage=stage,
             agent=agent,
             event_type=event_type,
-            details=cleaned_details
+            details=cleaned_details,
         )
 
         line = json.dumps(event.to_dict()) + "\n"
@@ -105,10 +102,7 @@ class EventLogger:
         return events
 
     def filter_events(
-        self,
-        agent: str | None = None,
-        stage: str | None = None,
-        event_type: str | None = None
+        self, agent: str | None = None, stage: str | None = None, event_type: str | None = None
     ) -> list[dict[str, Any]]:
         """
         Filter recorded events by agent name, stage, or event type.

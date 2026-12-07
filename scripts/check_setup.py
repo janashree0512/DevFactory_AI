@@ -60,7 +60,9 @@ def run_checks():
         print(f"[FAIL] 2. GROQ_API_KEY is empty or placeholder ({masked})")
         all_passed = False
     elif not config.groq_api_key.startswith("gsk_"):
-        print(f"[FAIL] 2. GROQ_API_KEY format invalid ({masked}). Expected key starting with 'gsk_'")
+        print(
+            f"[FAIL] 2. GROQ_API_KEY format invalid ({masked}). Expected key starting with 'gsk_'"
+        )
         all_passed = False
     else:
         print(f"[PASS] 2. GROQ_API_KEY is present and formatted ({masked})")
@@ -71,17 +73,24 @@ def run_checks():
         raw_client = GroqClient(config=config).get_client()
         all_models = raw_client.models.list().data
         accessible_models = [
-            m.id for m in all_models
-            if not any(x in m.id for x in ["whisper", "guard", "orpheus"])
+            m.id for m in all_models if not any(x in m.id for x in ["whisper", "guard", "orpheus"])
         ]
-        print(f"       Accessible chat models for your Groq key: {', '.join(accessible_models) if accessible_models else 'none'}")
+        print(
+            f"       Accessible chat models for your Groq key: {', '.join(accessible_models) if accessible_models else 'none'}"
+        )
         if config.model_name in accessible_models:
             print(f"[PASS] 3. Configured Model: '{config.model_name}' (available on your account)")
         else:
-            print(f"[WARN] 3. Configured Model '{config.model_name}' is not in your account's accessible list.")
-            print(f"       Action: Update MODEL_NAME in .env to one of: {', '.join(accessible_models) or DEFAULT_MODEL}")
+            print(
+                f"[WARN] 3. Configured Model '{config.model_name}' is not in your account's accessible list."
+            )
+            print(
+                f"       Action: Update MODEL_NAME in .env to one of: {', '.join(accessible_models) or DEFAULT_MODEL}"
+            )
     except Exception as exc:
-        print(f"[PASS] 3. Configured Model: '{config.model_name}' (model query offline/skipped: {exc})")
+        print(
+            f"[PASS] 3. Configured Model: '{config.model_name}' (model query offline/skipped: {exc})"
+        )
 
     # 4. Check Workspace folder
     ws_path = config.workspace_dir.resolve()
@@ -122,9 +131,15 @@ def run_checks():
 
     except LLMClientError as err:
         err_str = str(err)
-        if "is not available for your Groq key" in err_str or "404" in err_str or "model_not_found" in err_str:
+        if (
+            "is not available for your Groq key" in err_str
+            or "404" in err_str
+            or "model_not_found" in err_str
+        ):
             print(f"[FAIL] 5. {err}")
-            print(f"       Action: Update MODEL_NAME in .env to a supported model (e.g., {DEFAULT_MODEL}).")
+            print(
+                f"       Action: Update MODEL_NAME in .env to a supported model (e.g., {DEFAULT_MODEL})."
+            )
         else:
             print(f"[FAIL] 5. Groq API Error: {err}")
 

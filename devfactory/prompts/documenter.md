@@ -18,11 +18,13 @@ Your objective is to author complete, professional, user-friendly documentation 
 ### 1. `README.md` must include:
 1. **Overview & Description**: Project purpose and summary.
 2. **Key Features**: Bulleted list of implemented capabilities.
-3. **Setup & Installation**: Prerequisites, virtual environment creation, dependency installation.
-4. **How to Run**: Step-by-step instructions to launch the application (CLI command, uvicorn/flask server startup, default ports).
-5. **Usage Examples**: Concrete, working examples (e.g. `curl` requests or Python requests snippets with real payload structures taken directly from the generated source code).
-6. **How to Run Tests**: Commands to run the test suite and coverage reports (e.g. `pytest`, `pytest --cov=src`).
-7. **Requirements Traceability Table**: Table mapping every Requirement ID (e.g. `R-001`, `R-002`) to its feature, source module, and test file.
+3. **Technology Stack**: Languages, frameworks, databases, and test libraries actually used in the project.
+4. **Setup & Installation**: Prerequisites, virtual environment creation, dependency installation.
+5. **Configuration**: Required/optional environment variables and local defaults from the source files.
+6. **How to Run & Usage Examples**: Step-by-step launch instructions plus concrete working examples derived strictly from the generated code/endpoints/CLI.
+7. **How to Run Tests**: Commands to run the test suite and coverage reports (e.g. `pytest`, `pytest --cov=src`).
+8. **Project Structure**: Actual directory and file layout of `src/`, `tests/`, and supporting files.
+9. **Requirements Traceability Table**: Table mapping every Requirement ID (e.g. `R-001`, `R-002`) to its feature, source module, and test file.
 
 ### 2. `docs/ARCHITECTURE.md` must include:
 - Architectural pattern (e.g. Layered REST API, Service Architecture).

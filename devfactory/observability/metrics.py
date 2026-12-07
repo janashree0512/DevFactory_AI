@@ -1,4 +1,3 @@
-
 """
 devfactory/observability/metrics.py
 ===================================
@@ -40,6 +39,7 @@ CORRECTION_EVENT_TYPES = {
 @dataclass
 class StageMetrics:
     """Metrics recorded for a single SDLC stage."""
+
     stage: str
     agent: str = ""
     status: str = "pending"
@@ -95,6 +95,7 @@ class StageMetrics:
 @dataclass
 class AgentMetrics:
     """Metrics accumulated for a specific agent across stages."""
+
     agent: str
     stages: list[str] = field(default_factory=list)
     models: list[str] = field(default_factory=list)
@@ -115,6 +116,7 @@ class AgentMetrics:
 @dataclass
 class RunMetrics:
     """Consolidated metrics summary for an entire DevFactory execution run."""
+
     run_id: str
     idea: str = ""
     status: str = "unknown"
@@ -171,8 +173,7 @@ def collect_run_metrics(
 
     # Initialise only the 7 canonical stages (removes pseudo/phantom entries)
     stages: dict[str, StageMetrics] = {
-        stg: StageMetrics(stage=stg, agent=STAGE_AGENT_MAP.get(stg, "agent"))
-        for stg in STAGES
+        stg: StageMetrics(stage=stg, agent=STAGE_AGENT_MAP.get(stg, "agent")) for stg in STAGES
     }
 
     # 1. Parse events.jsonl strictly for canonical stages into per-stage event accumulators
@@ -232,13 +233,41 @@ def collect_run_metrics(
                 if details.get("error"):
                     acc["errors"] += 1
 
-                p_tokens = int(details.get("prompt_tokens", 0)) if isinstance(details.get("prompt_tokens"), (int, float)) else 0
-                c_tokens = int(details.get("completion_tokens", 0)) if isinstance(details.get("completion_tokens"), (int, float)) else 0
-                t_tokens = int(details.get("tokens", 0)) if isinstance(details.get("tokens"), (int, float)) else 0
-                iters = int(details.get("iterations", 0)) if isinstance(details.get("iterations"), (int, float)) else 0
-                dur = float(details.get("duration", 0.0)) if isinstance(details.get("duration"), (int, float)) else 0.0
-                fin_tc = int(details.get("tool_calls", 0)) if isinstance(details.get("tool_calls"), (int, float)) else 0
-                fin_tmap = details.get("tool_calls_by_tool") if isinstance(details.get("tool_calls_by_tool"), dict) else {}
+                p_tokens = (
+                    int(details.get("prompt_tokens", 0))
+                    if isinstance(details.get("prompt_tokens"), (int, float))
+                    else 0
+                )
+                c_tokens = (
+                    int(details.get("completion_tokens", 0))
+                    if isinstance(details.get("completion_tokens"), (int, float))
+                    else 0
+                )
+                t_tokens = (
+                    int(details.get("tokens", 0))
+                    if isinstance(details.get("tokens"), (int, float))
+                    else 0
+                )
+                iters = (
+                    int(details.get("iterations", 0))
+                    if isinstance(details.get("iterations"), (int, float))
+                    else 0
+                )
+                dur = (
+                    float(details.get("duration", 0.0))
+                    if isinstance(details.get("duration"), (int, float))
+                    else 0.0
+                )
+                fin_tc = (
+                    int(details.get("tool_calls", 0))
+                    if isinstance(details.get("tool_calls"), (int, float))
+                    else 0
+                )
+                fin_tmap = (
+                    details.get("tool_calls_by_tool")
+                    if isinstance(details.get("tool_calls_by_tool"), dict)
+                    else {}
+                )
 
                 if ev_type == "file_finish":
                     acc["file_finish_prompt"] += p_tokens
@@ -251,11 +280,20 @@ def collect_run_metrics(
                 if ev_type == "developer_finish":
                     acc["has_developer_finish"] = True
 
-                if ev_type in {"agent_finish", "developer_finish", "test_run_complete", "debugger_finish", "review_finish", "documenter_finish"}:
+                if ev_type in {
+                    "agent_finish",
+                    "developer_finish",
+                    "test_run_complete",
+                    "debugger_finish",
+                    "review_finish",
+                    "documenter_finish",
+                }:
                     if fin_tc > 0:
                         acc["finish_tool_calls"] += fin_tc
                     for tn, tv in fin_tmap.items():
-                        acc["finish_tool_calls_by_tool"][tn] = acc["finish_tool_calls_by_tool"].get(tn, 0) + int(tv)
+                        acc["finish_tool_calls_by_tool"][tn] = acc["finish_tool_calls_by_tool"].get(
+                            tn, 0
+                        ) + int(tv)
 
                 if t_tokens > 0 or (p_tokens + c_tokens) > 0:
                     acc["prompt_tokens"] += p_tokens
@@ -327,10 +365,20 @@ def collect_run_metrics(
                 if sm.duration <= 0.0 and acc["duration"] > 0.0:
                     sm.duration = round(acc["duration"], 4)
 
-                sm.prompt_tokens = int(sdata["prompt_tokens"]) if "prompt_tokens" in sdata else acc["prompt_tokens"]
-                sm.completion_tokens = int(sdata["completion_tokens"]) if "completion_tokens" in sdata else acc["completion_tokens"]
+                sm.prompt_tokens = (
+                    int(sdata["prompt_tokens"])
+                    if "prompt_tokens" in sdata
+                    else acc["prompt_tokens"]
+                )
+                sm.completion_tokens = (
+                    int(sdata["completion_tokens"])
+                    if "completion_tokens" in sdata
+                    else acc["completion_tokens"]
+                )
                 sm.correction_attempts = (
-                    int(sdata["correction_attempts"]) if "correction_attempts" in sdata else acc["corrections"]
+                    int(sdata["correction_attempts"])
+                    if "correction_attempts" in sdata
+                    else acc["corrections"]
                 )
                 if "tool_calls" in sdata:
                     sm.tool_calls = int(sdata["tool_calls"])

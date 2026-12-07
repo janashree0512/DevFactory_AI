@@ -31,7 +31,7 @@ def stage2_config(tmp_path):
         workspace_dir=ws,
         project_root=tmp_path,
         max_tool_output_chars=100,
-        max_history_messages=10
+        max_history_messages=10,
     )
 
 
@@ -59,7 +59,7 @@ class TestHistoryCompression:
         msgs = [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "task"},
-            {"role": "assistant", "content": "done"}
+            {"role": "assistant", "content": "done"},
         ]
         res = compress_conversation_history(msgs, max_messages=10)
         assert len(res) == 3
@@ -67,16 +67,20 @@ class TestHistoryCompression:
     def test_history_exceeded_preserves_system_and_task(self):
         msgs = [
             {"role": "system", "content": "system prompt"},
-            {"role": "user", "content": "initial task"}
+            {"role": "user", "content": "initial task"},
         ]
         # Add 15 dummy assistant/tool message pairs
         for i in range(15):
-            msgs.append({
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": f"call_{i}", "function": {"name": "read_file"}}]
-            })
-            msgs.append({"role": "tool", "tool_call_id": f"call_{i}", "name": "read_file", "content": "{}"})
+            msgs.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": f"call_{i}", "function": {"name": "read_file"}}],
+                }
+            )
+            msgs.append(
+                {"role": "tool", "tool_call_id": f"call_{i}", "name": "read_file", "content": "{}"}
+            )
 
         compressed = compress_conversation_history(msgs, max_messages=10)
         assert compressed[0]["role"] == "system"
@@ -98,10 +102,14 @@ class TestRepeatedFailureGuard:
         mock_llm = MagicMock()
         mock_llm.format_tool_schema.return_value = []
         # Return the identical failing tool call on every chat call
-        failing_call = ToolCallRequest(id="call_fail", tool_name="bad_tool", arguments={"target": "abc"})
+        failing_call = ToolCallRequest(
+            id="call_fail", tool_name="bad_tool", arguments={"target": "abc"}
+        )
         mock_llm.chat.return_value = LLMResponse(content="", tool_calls=[failing_call])
 
-        agent = CodeMateAgent(config=stage2_config, registry=registry, llm_client=mock_llm, auto_approve=True)
+        agent = CodeMateAgent(
+            config=stage2_config, registry=registry, llm_client=mock_llm, auto_approve=True
+        )
         result = agent.run("Do something")
 
         assert result.success is False
@@ -125,7 +133,9 @@ class TestLLMClientRetryAndMalformedJSON:
         mock_resp.usage = None
         mock_resp.model = DEFAULT_MODEL
 
-        rate_err = RateLimitError(message="Rate limit", response=MagicMock(status_code=429), body=None)
+        rate_err = RateLimitError(
+            message="Rate limit", response=MagicMock(status_code=429), body=None
+        )
         mock_raw_client.chat.completions.create.side_effect = [rate_err, rate_err, mock_resp]
         client._client = mock_raw_client
 

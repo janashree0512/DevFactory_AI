@@ -60,7 +60,7 @@ def _install_offline_web_stubs(venv_python: Path) -> None:
     sp.mkdir(parents=True, exist_ok=True)
 
     (sp / "fastapi.py").write_text(
-        '''
+        """
 class APIRoute:
     def __init__(self, path: str, methods: set[str]):
         self.path = path
@@ -129,7 +129,7 @@ class _Status:
 
 
 status = _Status()
-''',
+""",
         encoding="utf-8",
     )
 
@@ -218,7 +218,15 @@ def test_write_requirements_txt_from_imports_and_excludes_python_jose(tmp_path: 
 
     assert packages == written_pkgs
     assert disallowed == ["jose"]
-    for expected in ("fastapi", "httpx", "uvicorn", "PyJWT", "pydantic", "email-validator", "pytest"):
+    for expected in (
+        "fastapi",
+        "httpx",
+        "uvicorn",
+        "PyJWT",
+        "pydantic",
+        "email-validator",
+        "pytest",
+    ):
         assert expected in written_pkgs
         assert expected in content
     assert "python-jose" not in content.lower()
@@ -228,15 +236,17 @@ def test_write_requirements_txt_from_imports_and_excludes_python_jose(tmp_path: 
 
 def test_requirements_validation_rejects_python_jose_and_unsafe_pip_flags(tmp_path: Path):
     """Gate G3 validates requirements.txt before pip install and rejects python-jose and pip flags."""
-    bad_lines = "\n".join([
-        "fastapi",
-        "python-jose==3.3.0",
-        "-e .",
-        "-r extra.txt",
-        "--extra-index-url https://evil.example/simple",
-        "git+https://evil.example/pkg.git",
-        "../local_wheel.whl",
-    ])
+    bad_lines = "\n".join(
+        [
+            "fastapi",
+            "python-jose==3.3.0",
+            "-e .",
+            "-r extra.txt",
+            "--extra-index-url https://evil.example/simple",
+            "git+https://evil.example/pkg.git",
+            "../local_wheel.whl",
+        ]
+    )
     valid, errors = validate_requirements_lines(bad_lines)
     assert valid == ["fastapi"]
     assert len(errors) == 6
@@ -322,7 +332,9 @@ def test_mocked_developer_missing_put_route_and_unincluded_auth_router_fails_g3(
             "DELETE /api/v1/books/{id} - Delete book",
         ],
         "data_models": ["Book", "Token"],
-        "requirement_map": {"R-001": ["src/routers_auth.py", "src/routers_books.py", "src/main.py"]},
+        "requirement_map": {
+            "R-001": ["src/routers_auth.py", "src/routers_books.py", "src/main.py"]
+        },
         "architecture_notes": "FastAPI modular routers",
     }
     store.save_json("manifest", manifest)
@@ -394,7 +406,9 @@ def test_mocked_developer_missing_put_route_and_unincluded_auth_router_fails_g3(
                         completion_tokens=60,
                         total_tokens=260,
                     )
-        return LLMResponse(content="Done.", tool_calls=[], prompt_tokens=20, completion_tokens=5, total_tokens=25)
+        return LLMResponse(
+            content="Done.", tool_calls=[], prompt_tokens=20, completion_tokens=5, total_tokens=25
+        )
 
     mock_llm = MagicMock()
     mock_llm.format_tool_schema.return_value = []
@@ -417,7 +431,9 @@ def test_mocked_developer_missing_put_route_and_unincluded_auth_router_fails_g3(
 
     with (
         patch.object(gates_mod.venv, "EnvBuilder", side_effect=_make_fast_venv_builder_class()),
-        patch("devfactory.orchestrator.gates._install_requirements_in_venv", side_effect=fake_install),
+        patch(
+            "devfactory.orchestrator.gates._install_requirements_in_venv", side_effect=fake_install
+        ),
     ):
         outcome = agent.run(ctx)
 
@@ -449,12 +465,15 @@ def test_gate_g3_fails_when_app_import_fails_in_venv(tmp_path: Path):
     src = store.project_dir / "src"
     src.mkdir(parents=True, exist_ok=True)
 
-    store.save_json("manifest", {
-        "modules": ["auth", "main"],
-        "files": ["src/auth.py", "src/main.py"],
-        "endpoints": ["POST /api/v1/login"],
-        "requirement_map": {"R-001": ["src/auth.py", "src/main.py"]},
-    })
+    store.save_json(
+        "manifest",
+        {
+            "modules": ["auth", "main"],
+            "files": ["src/auth.py", "src/main.py"],
+            "endpoints": ["POST /api/v1/login"],
+            "requirement_map": {"R-001": ["src/auth.py", "src/main.py"]},
+        },
+    )
     (src / "auth.py").write_text(
         '"""Auth module using disallowed jose."""\n\n'
         "from fastapi import APIRouter\n"
@@ -482,9 +501,13 @@ def test_gate_g3_fails_when_app_import_fails_in_venv(tmp_path: Path):
 
     with (
         patch.object(gates_mod.venv, "EnvBuilder", side_effect=_make_fast_venv_builder_class()),
-        patch("devfactory.orchestrator.gates._install_requirements_in_venv", side_effect=fake_install),
+        patch(
+            "devfactory.orchestrator.gates._install_requirements_in_venv", side_effect=fake_install
+        ),
     ):
-        gate = evaluate_gate_g3(store.project_dir, manifest_path=store.artifacts_dir / "manifest.json")
+        gate = evaluate_gate_g3(
+            store.project_dir, manifest_path=store.artifacts_dir / "manifest.json"
+        )
 
     assert gate.passed is False
     assert gate.details["app_imported"] is False
@@ -497,17 +520,22 @@ def test_mocked_developer_complete_fastapi_app_passes_g3(tmp_path: Path):
     run_id = "run_valid_fastapi"
     store, el, cfg = _make_run_env(tmp_path, run_id)
 
-    store.save_json("manifest", {
-        "modules": ["routers_auth", "routers_books", "main"],
-        "files": ["src/routers_auth.py", "src/routers_books.py", "src/main.py"],
-        "endpoints": [
-            "POST /api/v1/login - Obtain JWT",
-            "GET /api/v1/books - List",
-            "PUT /api/v1/books/{id} - Update",
-            "DELETE /api/v1/books/{id} - Delete",
-        ],
-        "requirement_map": {"R-001": ["src/routers_auth.py", "src/routers_books.py", "src/main.py"]},
-    })
+    store.save_json(
+        "manifest",
+        {
+            "modules": ["routers_auth", "routers_books", "main"],
+            "files": ["src/routers_auth.py", "src/routers_books.py", "src/main.py"],
+            "endpoints": [
+                "POST /api/v1/login - Obtain JWT",
+                "GET /api/v1/books - List",
+                "PUT /api/v1/books/{id} - Update",
+                "DELETE /api/v1/books/{id} - Delete",
+            ],
+            "requirement_map": {
+                "R-001": ["src/routers_auth.py", "src/routers_books.py", "src/main.py"]
+            },
+        },
+    )
 
     file_codes = {
         "src/routers_auth.py": (
@@ -570,7 +598,9 @@ def test_mocked_developer_complete_fastapi_app_passes_g3(tmp_path: Path):
                         completion_tokens=50,
                         total_tokens=200,
                     )
-        return LLMResponse(content="Done.", tool_calls=[], prompt_tokens=10, completion_tokens=5, total_tokens=15)
+        return LLMResponse(
+            content="Done.", tool_calls=[], prompt_tokens=10, completion_tokens=5, total_tokens=15
+        )
 
     mock_llm = MagicMock()
     mock_llm.format_tool_schema.return_value = []
@@ -593,7 +623,9 @@ def test_mocked_developer_complete_fastapi_app_passes_g3(tmp_path: Path):
 
     with (
         patch.object(gates_mod.venv, "EnvBuilder", side_effect=_make_fast_venv_builder_class()),
-        patch("devfactory.orchestrator.gates._install_requirements_in_venv", side_effect=fake_install),
+        patch(
+            "devfactory.orchestrator.gates._install_requirements_in_venv", side_effect=fake_install
+        ),
     ):
         outcome = agent.run(ctx)
 

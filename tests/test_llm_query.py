@@ -20,11 +20,7 @@ from config import DEFAULT_MODEL, load_config
 def run_live_test(client: GroqClient, question: str, system_prompt: str):
     """Run real query against Groq API."""
     start_time = time.perf_counter()
-    response = client.ask(
-        prompt=question,
-        system_prompt=system_prompt,
-        temperature=0.2
-    )
+    response = client.ask(prompt=question, system_prompt=system_prompt, temperature=0.2)
     elapsed = time.perf_counter() - start_time
 
     print("--------------------------------------------------")
@@ -42,10 +38,10 @@ def run_mock_test(question: str):
     print("--------------------------------------------------")
     mock_reply = (
         "def is_palindrome(text: str) -> bool:\n"
-        "    \"\"\"\n"
+        '    """\n'
         "    Checks whether a given string is a palindrome.\n"
         "    Ignores casing and non-alphanumeric characters.\n"
-        "    \"\"\"\n"
+        '    """\n'
         "    cleaned = ''.join(ch.lower() for ch in text if ch.isalnum())\n"
         "    return cleaned == cleaned[::-1]\n\n"
         "# Test Assertions\n"
@@ -83,7 +79,7 @@ def main():
     system_instruction = "You are an expert Python coding assistant for CodeMate AI."
 
     print("\nSending coding prompt:")
-    print(f"Prompt: \"{coding_question}\"\n")
+    print(f'Prompt: "{coding_question}"\n')
 
     if use_mock:
         run_mock_test(coding_question)

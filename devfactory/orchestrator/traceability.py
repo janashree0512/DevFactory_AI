@@ -23,9 +23,35 @@ from devfactory.artifacts.store import ArtifactStore
 logger = logging.getLogger("DevFactory.Traceability")
 
 _STOPWORDS = {
-    "a", "an", "the", "and", "or", "of", "to", "in", "for", "with", "by",
-    "on", "at", "from", "as", "is", "be", "are", "was", "were", "that",
-    "this", "it", "via", "using", "into", "test", "tests", "verify",
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "of",
+    "to",
+    "in",
+    "for",
+    "with",
+    "by",
+    "on",
+    "at",
+    "from",
+    "as",
+    "is",
+    "be",
+    "are",
+    "was",
+    "were",
+    "that",
+    "this",
+    "it",
+    "via",
+    "using",
+    "into",
+    "test",
+    "tests",
+    "verify",
 }
 
 
@@ -125,8 +151,12 @@ def _extract_test_functions(tfile: Path) -> list[tuple[str, str, str]]:
                 results.append((node.name, node.name, ast.get_docstring(node) or ""))
         elif isinstance(node, ast.ClassDef):
             for sub in node.body:
-                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name.startswith("test_"):
-                    results.append((f"{node.name}::{sub.name}", sub.name, ast.get_docstring(sub) or ""))
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name.startswith(
+                    "test_"
+                ):
+                    results.append(
+                        (f"{node.name}::{sub.name}", sub.name, ast.get_docstring(sub) or "")
+                    )
     return results
 
 
@@ -149,7 +179,9 @@ def build_traceability_matrix(store: ArtifactStore) -> tuple[list[dict[str, Any]
         except Exception:
             req_data = {}
 
-    requirements = req_data.get("requirements", [])
+    requirements = list(req_data.get("requirements", []) or []) + list(
+        req_data.get("non_functional_requirements", []) or []
+    )
 
     # 2. Load manifest.json
     manifest_file = artifacts_dir / "manifest.json"
@@ -176,9 +208,32 @@ def build_traceability_matrix(store: ArtifactStore) -> tuple[list[dict[str, Any]
     }
     has_passing_test_run = test_report_data.get("passed", 0) > 0
 
+    # 3b. Load state.json if present for gate evidence
+    gate_evidence: dict[str, Any] = {}
+    state_file = store.run_dir / "state.json"
+    if state_file.is_file():
+        try:
+            state_data = json.loads(state_file.read_text(encoding="utf-8"))
+            stages_map = state_data.get("stages", {}) if isinstance(state_data, dict) else {}
+            for stg_name, stg_info in stages_map.items():
+                if not isinstance(stg_info, dict):
+                    continue
+                gname = stg_info.get("gate_name")
+                if gname:
+                    gate_evidence[stg_name] = {
+                        "gate": gname,
+                        "passed": stg_info.get("gate_passed"),
+                        "status": stg_info.get("status"),
+                        "message": stg_info.get("gate_message"),
+                    }
+        except Exception:
+            gate_evidence = {}
+
     # 4. Collect all test_* functions from project tests/ via AST
     tests_dir = project_dir / "tests"
-    discovered_tests: list[tuple[str, str, str, str]] = []  # (rel_tpath, qual_name, fn_name, docstring)
+    discovered_tests: list[
+        tuple[str, str, str, str]
+    ] = []  # (rel_tpath, qual_name, fn_name, docstring)
 
     if tests_dir.exists():
         for tfile in sorted(tests_dir.rglob("test_*.py")):
@@ -191,8 +246,7 @@ def build_traceability_matrix(store: ArtifactStore) -> tuple[list[dict[str, Any]
 
     # Precompute title keywords across all requirements to detect cross-requirement mislabeling
     all_title_kws: dict[str, set[str]] = {
-        str(req.get("id", "")): _extract_keywords(str(req.get("title", "")))
-        for req in requirements
+        str(req.get("id", "")): _extract_keywords(str(req.get("title", ""))) for req in requirements
     }
 
     # 5. Build matrix entries (strict ID mapping + title-keyword verification)
@@ -287,8 +341,7 @@ def build_traceability_matrix(store: ArtifactStore) -> tuple[list[dict[str, Any]
             status = "UNTESTED"
         else:
             is_failed = any(
-                any(ft in tf or tf in ft for ft in failed_test_names)
-                for tf in tests_found
+                any(ft in tf or tf in ft for ft in failed_test_names) for tf in tests_found
             )
             if is_failed:
                 status = "FAILED"
@@ -297,14 +350,25 @@ def build_traceability_matrix(store: ArtifactStore) -> tuple[list[dict[str, Any]
             else:
                 status = "UNTESTED"
 
+        test_files = sorted({tf.split("::", 1)[0] for tf in tests_found})
         entry = {
             "requirement_id": rid,
             "title": title,
             "priority": priority,
+            "acceptance_criteria": list(r.get("acceptance_criteria", []) or []),
             "design_modules": design_modules,
             "source_files": mapped_sources,
+            "test_files": test_files,
             "tests": tests_found,
+            "test_result": {
+                "status": status,
+                "tests_matched": len(tests_found),
+                "coverage": test_report_data.get("coverage"),
+                "report_passed": test_report_data.get("passed"),
+                "report_failed": test_report_data.get("failed"),
+            },
             "status": status,
+            "gate_evidence": gate_evidence,
             "warnings": req_warnings,
         }
         matrix_entries.append(entry)
@@ -330,7 +394,9 @@ def build_traceability_matrix(store: ArtifactStore) -> tuple[list[dict[str, Any]
         status_badge = f"**`{status}`**" if status == "PASSED" else f"**{status}**"
         warns = "; ".join(m["warnings"]).replace("|", "\\|") if m["warnings"] else "-"
 
-        md_lines.append(f"| {rid} | {title} | {pri} | {mods} | {srcs} | {tests} | {status_badge} | {warns} |")
+        md_lines.append(
+            f"| {rid} | {title} | {pri} | {mods} | {srcs} | {tests} | {status_badge} | {warns} |"
+        )
 
     md_lines.append("")
     markdown_table = "\n".join(md_lines)

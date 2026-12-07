@@ -29,7 +29,7 @@ def stage3_config(tmp_path):
         workspace_dir=ws,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 

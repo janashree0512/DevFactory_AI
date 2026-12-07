@@ -92,9 +92,11 @@ The `modules`, `files`, `endpoints`, `data_models`, `requirement_map`, and `arch
 
 ---
 
-## 5. Short Example
+## 5. Short Format Illustration (DO NOT Copy This Domain)
 
-### Given Requirements
+> **CRITICAL**: Design 100% for the user's actual Product Idea and `artifacts/requirements.json`. Never reuse `BookmarkCLI` or `Book` entities from the formatting illustration below.
+
+### Example Input (Format Only)
 `R-001` (Add Bookmark) and `R-002` (Input Validation) from `BookmarkCLI`.
 
 ### Example `artifacts/manifest.json`

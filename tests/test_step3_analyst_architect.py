@@ -37,14 +37,14 @@ def run_env(tmp_path):
         workspace_dir=store.run_dir,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
     return {
         "run_id": run_id,
         "store": store,
         "event_logger": event_logger,
         "config": cfg,
-        "tmp_path": tmp_path
+        "tmp_path": tmp_path,
     }
 
 
@@ -68,7 +68,7 @@ class TestRequirementsAnalyst:
             "summary": "RESTful API for managing library books, patrons, and checkouts.",
             "assumptions": [
                 "SQLite is used for local storage in single-instance mode.",
-                "Authentication is omitted for MVP phase."
+                "Authentication is omitted for MVP phase.",
             ],
             "requirements": [
                 {
@@ -78,7 +78,7 @@ class TestRequirementsAnalyst:
                     "priority": "P0",
                     "acceptance_criteria": [
                         "Given valid book payload When POST /api/books is called Then return HTTP 201 with created book record."
-                    ]
+                    ],
                 },
                 {
                     "id": "R-002",
@@ -87,8 +87,8 @@ class TestRequirementsAnalyst:
                     "priority": "P1",
                     "acceptance_criteria": [
                         "Given query parameter 'q=Python' When GET /api/books?q=Python is called Then return HTTP 200 with matching items."
-                    ]
-                }
+                    ],
+                },
             ],
             "non_functional_requirements": [
                 {
@@ -98,9 +98,9 @@ class TestRequirementsAnalyst:
                     "priority": "P1",
                     "acceptance_criteria": [
                         "Given a loaded database of 1000 items When single book is requested Then latency is under 200ms."
-                    ]
+                    ],
                 }
-            ]
+            ],
         }
 
         # Turn 1: Agent creates requirements.md
@@ -110,9 +110,9 @@ class TestRequirementsAnalyst:
                 ToolCallRequest(
                     id="call_1",
                     tool_name="create_file",
-                    arguments={"filename": "artifacts/requirements.md", "content": md_content}
+                    arguments={"filename": "artifacts/requirements.md", "content": md_content},
                 )
-            ]
+            ],
         )
         # Turn 2: Agent creates requirements.json and outputs JSON
         turn_2 = LLMResponse(
@@ -121,9 +121,12 @@ class TestRequirementsAnalyst:
                 ToolCallRequest(
                     id="call_2",
                     tool_name="create_file",
-                    arguments={"filename": "artifacts/requirements.json", "content": json.dumps(req_json_obj, indent=2)}
+                    arguments={
+                        "filename": "artifacts/requirements.json",
+                        "content": json.dumps(req_json_obj, indent=2),
+                    },
                 )
-            ]
+            ],
         )
         # Turn 3: Conclude
         turn_3 = LLMResponse(content=json.dumps(req_json_obj), tool_calls=[])
@@ -136,7 +139,7 @@ class TestRequirementsAnalyst:
             store=run_env["store"],
             event_logger=run_env["event_logger"],
             config=run_env["config"],
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
 
         outcome = agent.run(ctx)
@@ -161,15 +164,15 @@ class TestRequirementsAnalyst:
                     "id": "R-001",
                     "title": "Feature 1",
                     "description": "Desc 1",
-                    "acceptance_criteria": ["Given X When Y Then Z"]
+                    "acceptance_criteria": ["Given X When Y Then Z"],
                 },
                 {
                     "id": "R-001",  # Duplicate ID
                     "title": "Feature 2",
                     "description": "Desc 2",
-                    "acceptance_criteria": ["Given A When B Then C"]
-                }
-            ]
+                    "acceptance_criteria": ["Given A When B Then C"],
+                },
+            ],
         }
         valid, err = validate_requirements_doc(bad_doc)
         assert valid is False
@@ -184,9 +187,9 @@ class TestRequirementsAnalyst:
                     "id": "R-001",
                     "title": "Feature 1",
                     "description": "Desc 1",
-                    "acceptance_criteria": []  # Empty!
+                    "acceptance_criteria": [],  # Empty!
                 }
-            ]
+            ],
         }
         valid, err = validate_requirements_doc(bad_doc)
         assert valid is False
@@ -211,9 +214,19 @@ class TestSystemArchitect:
             "project_name": "LibraryManagementAPI",
             "summary": "Library REST API",
             "requirements": [
-                {"id": "R-001", "title": "Add Book", "description": "...", "acceptance_criteria": ["Given ..."]},
-                {"id": "R-002", "title": "Search", "description": "...", "acceptance_criteria": ["Given ..."]}
-            ]
+                {
+                    "id": "R-001",
+                    "title": "Add Book",
+                    "description": "...",
+                    "acceptance_criteria": ["Given ..."],
+                },
+                {
+                    "id": "R-002",
+                    "title": "Search",
+                    "description": "...",
+                    "acceptance_criteria": ["Given ..."],
+                },
+            ],
         }
         run_env["store"].save_json("requirements", req_obj)
 
@@ -229,20 +242,15 @@ class TestSystemArchitect:
                 "src/api.py",
                 "tests/test_models.py",
                 "tests/test_storage.py",
-                "tests/test_api.py"
+                "tests/test_api.py",
             ],
-            "endpoints": [
-                "POST /api/books - Create new book",
-                "GET /api/books - Search books"
-            ],
-            "data_models": [
-                "Book(id: str, title: str, author: str, isbn: str, available: bool)"
-            ],
+            "endpoints": ["POST /api/books - Create new book", "GET /api/books - Search books"],
+            "data_models": ["Book(id: str, title: str, author: str, isbn: str, available: bool)"],
             "requirement_map": {
                 "R-001": ["src/models.py", "src/storage.py", "src/api.py", "tests/test_api.py"],
-                "R-002": ["src/storage.py", "src/api.py", "tests/test_api.py"]
+                "R-002": ["src/storage.py", "src/api.py", "tests/test_api.py"],
             },
-            "architecture_notes": "Flask/Standard HTTP service backed by SQLite and typed data models."
+            "architecture_notes": "Flask/Standard HTTP service backed by SQLite and typed data models.",
         }
 
         # Turn 1: Architect creates artifacts/design.md
@@ -252,9 +260,12 @@ class TestSystemArchitect:
                 ToolCallRequest(
                     id="call_d1",
                     tool_name="create_file",
-                    arguments={"filename": "artifacts/design.md", "content": "# Architecture Design\nDetailed architecture..."}
+                    arguments={
+                        "filename": "artifacts/design.md",
+                        "content": "# Architecture Design\nDetailed architecture...",
+                    },
                 )
-            ]
+            ],
         )
         # Turn 2: Architect creates artifacts/manifest.json
         turn_2 = LLMResponse(
@@ -263,9 +274,12 @@ class TestSystemArchitect:
                 ToolCallRequest(
                     id="call_d2",
                     tool_name="create_file",
-                    arguments={"filename": "artifacts/manifest.json", "content": json.dumps(manifest_obj, indent=2)}
+                    arguments={
+                        "filename": "artifacts/manifest.json",
+                        "content": json.dumps(manifest_obj, indent=2),
+                    },
                 )
-            ]
+            ],
         )
         turn_3 = LLMResponse(content=json.dumps(manifest_obj), tool_calls=[])
 
@@ -277,7 +291,7 @@ class TestSystemArchitect:
             store=run_env["store"],
             event_logger=run_env["event_logger"],
             config=run_env["config"],
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
 
         outcome = agent.run(ctx)
@@ -298,7 +312,7 @@ class TestSystemArchitect:
         bad_manifest = {
             "modules": ["main"],
             "files": ["main.py", "src/helper.py"],  # main.py is not inside src/ or tests/
-            "requirement_map": {"R-001": ["src/helper.py"]}
+            "requirement_map": {"R-001": ["src/helper.py"]},
         }
         valid, err = validate_design_manifest(bad_manifest)
         assert valid is False
@@ -308,7 +322,7 @@ class TestSystemArchitect:
         bad_manifest = {
             "modules": ["app"],
             "files": ["src/app.py", "src/app.py"],  # Duplicate
-            "requirement_map": {"R-001": ["src/app.py"]}
+            "requirement_map": {"R-001": ["src/app.py"]},
         }
         valid, err = validate_design_manifest(bad_manifest)
         assert valid is False
@@ -321,7 +335,7 @@ class TestSystemArchitect:
             "requirement_map": {
                 "R-001": ["src/app.py"]
                 # Missing R-002!
-            }
+            },
         }
         valid, err = validate_design_manifest(manifest, expected_requirements=["R-001", "R-002"])
         assert valid is False

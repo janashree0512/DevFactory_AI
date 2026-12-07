@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 
 class ConfigurationError(Exception):
     """Raised when environment variables or application settings are invalid."""
+
     pass
 
 
@@ -76,7 +77,9 @@ SUPPORTED_MODELS: list[str] = [
     "qwen/qwen3.8-27b",
 ]
 SAFE_MODELS: list[str] = [
-    m for m in SUPPORTED_MODELS if m in {"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
+    m
+    for m in SUPPORTED_MODELS
+    if m in {"openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"}
 ]
 
 SMALL_MODEL: str = "openai/gpt-oss-20b"
@@ -176,6 +179,7 @@ class Config:
     """
     Immutable application configuration container.
     """
+
     # LLM Settings
     groq_api_key: str
     model_name: str
@@ -188,8 +192,8 @@ class Config:
     require_user_approval: bool
 
     # Output / history limits (Stage 2)
-    max_tool_output_chars: int      # Truncate tool output sent to LLM
-    max_history_messages: int       # Cap total conversation messages
+    max_tool_output_chars: int  # Truncate tool output sent to LLM
+    max_history_messages: int  # Cap total conversation messages
 
     # Sandboxed Workspace Path
     workspace_dir: Path
@@ -199,6 +203,7 @@ class Config:
 
     # Optional per-stage model routing table
     stage_models: dict[str, str] = field(default_factory=lambda: dict(STAGE_MODEL_ROUTING))
+    max_rate_limit_wait_seconds: float = 300.0
 
     def ensure_workspace(self) -> Path:
         """
@@ -257,34 +262,24 @@ def load_config(env_file: Path | str | None = None, strict_api_key: bool = False
         model_name = DEFAULT_MODEL
 
     # 3. Parse and validate numerical execution boundaries
-    max_iterations = parse_positive_int(
-        "MAX_ITERATIONS",
-        os.getenv("MAX_ITERATIONS"),
-        default=10
-    )
+    max_iterations = parse_positive_int("MAX_ITERATIONS", os.getenv("MAX_ITERATIONS"), default=10)
 
     execution_timeout_seconds = parse_positive_int(
-        "EXECUTION_TIMEOUT_SECONDS",
-        os.getenv("EXECUTION_TIMEOUT_SECONDS"),
-        default=10
+        "EXECUTION_TIMEOUT_SECONDS", os.getenv("EXECUTION_TIMEOUT_SECONDS"), default=10
+    )
+    max_rate_limit_wait_seconds = parse_positive_int(
+        "MAX_RATE_LIMIT_WAIT_SECONDS", os.getenv("MAX_RATE_LIMIT_WAIT_SECONDS"), default=300
     )
 
     # 4. Parse safety switches
-    require_user_approval = parse_bool(
-        os.getenv("REQUIRE_USER_APPROVAL"),
-        default=True
-    )
+    require_user_approval = parse_bool(os.getenv("REQUIRE_USER_APPROVAL"), default=True)
 
     # 5a. Parse output / history limits (Stage 2)
     max_tool_output_chars = parse_positive_int(
-        "MAX_TOOL_OUTPUT_CHARS",
-        os.getenv("MAX_TOOL_OUTPUT_CHARS"),
-        default=4000
+        "MAX_TOOL_OUTPUT_CHARS", os.getenv("MAX_TOOL_OUTPUT_CHARS"), default=4000
     )
     max_history_messages = parse_positive_int(
-        "MAX_HISTORY_MESSAGES",
-        os.getenv("MAX_HISTORY_MESSAGES"),
-        default=30
+        "MAX_HISTORY_MESSAGES", os.getenv("MAX_HISTORY_MESSAGES"), default=30
     )
 
     # 5. Resolve workspace directory path
@@ -307,6 +302,7 @@ def load_config(env_file: Path | str | None = None, strict_api_key: bool = False
         model_name=model_name,
         max_iterations=max_iterations,
         execution_timeout_seconds=execution_timeout_seconds,
+        max_rate_limit_wait_seconds=float(max_rate_limit_wait_seconds),
         require_user_approval=require_user_approval,
         max_tool_output_chars=max_tool_output_chars,
         max_history_messages=max_history_messages,

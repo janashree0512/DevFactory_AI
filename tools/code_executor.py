@@ -1,6 +1,7 @@
 """
 Backward-compatibility alias for tools/execution_tool.py.
 """
+
 from tools.execution_tool import (
     BaseExecutor,
     LocalRestrictedExecutor,

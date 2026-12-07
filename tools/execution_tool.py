@@ -55,7 +55,9 @@ def _resolve_pytest_executable(workspace_dir: Path, needs_cov: bool = False) -> 
         if not sp.is_dir():
             continue
         has_pytest = (sp / "pytest").is_dir() or (sp / "pytest.py").is_file()
-        has_cov = (not needs_cov) or (sp / "pytest_cov").is_dir() or (sp / "pytest_cov.py").is_file()
+        has_cov = (
+            (not needs_cov) or (sp / "pytest_cov").is_dir() or (sp / "pytest_cov.py").is_file()
+        )
         if has_pytest and has_cov:
             return str(venv_py)
 
@@ -89,7 +91,9 @@ def check_python_script_safety(script_path: Path) -> str | None:
             if node.module:
                 root_mod = node.module.split(".")[0]
                 if root_mod in {"subprocess", "socket", "shutil", "ctypes"}:
-                    return f"Importing from restricted module '{node.module}' is strictly forbidden."
+                    return (
+                        f"Importing from restricted module '{node.module}' is strictly forbidden."
+                    )
 
         # 2. Function / Method Calls
         elif isinstance(node, ast.Call):
@@ -104,13 +108,17 @@ def check_python_script_safety(script_path: Path) -> str | None:
 
             # open() with absolute path or '..'
             if isinstance(node.func, ast.Name) and node.func.id == "open":
-                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                if (
+                    node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                ):
                     path_val = node.args[0].value
                     normalized_path = path_val.replace("\\", "/")
                     if (
                         normalized_path.startswith("/")
                         or normalized_path.startswith("~")
-                        or re.match(r'^[a-zA-Z]:', path_val)
+                        or re.match(r"^[a-zA-Z]:", path_val)
                         or ".." in path_val
                         or ".env" in path_val
                     ):
@@ -127,10 +135,7 @@ class BaseExecutor(ABC):
 
     @abstractmethod
     def execute(
-        self,
-        filename: str,
-        approved: bool = False,
-        timeout: int | None = None
+        self, filename: str, approved: bool = False, timeout: int | None = None
     ) -> dict[str, Any]:
         """Execute a target script and return structured results."""
         pass
@@ -147,15 +152,7 @@ def build_sanitized_environment(workspace_dir: Path) -> dict[str, str]:
     }
 
     # Pass minimal necessary OS variables for Python interpreter to run
-    system_pass_keys = [
-        "SYSTEMROOT",
-        "WINDIR",
-        "PATHEXT",
-        "COMSPEC",
-        "TEMP",
-        "TMP",
-        "PATH"
-    ]
+    system_pass_keys = ["SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "TEMP", "TMP", "PATH"]
     for key in system_pass_keys:
         val = os.environ.get(key)
         if val is not None:
@@ -185,10 +182,7 @@ class LocalRestrictedExecutor(BaseExecutor):
         self.config = config or load_config(strict_api_key=False)
 
     def execute(
-        self,
-        filename: str,
-        approved: bool = False,
-        timeout: int | None = None
+        self, filename: str, approved: bool = False, timeout: int | None = None
     ) -> dict[str, Any]:
         """
         Execute a Python script residing in the workspace directory.
@@ -216,7 +210,7 @@ class LocalRestrictedExecutor(BaseExecutor):
                     f"Execution of '{filename}' blocked: Explicit user approval is required "
                     "before running generated code on the host system."
                 ),
-                "approval_required": True
+                "approval_required": True,
             }
 
         # 2. Path verification: target must be inside workspace/
@@ -233,7 +227,7 @@ class LocalRestrictedExecutor(BaseExecutor):
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_local",
                 "error": str(err),
-                "approval_required": False
+                "approval_required": False,
             }
 
         if not target_path.exists():
@@ -247,7 +241,7 @@ class LocalRestrictedExecutor(BaseExecutor):
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_local",
                 "error": f"Script not found: '{filename}'",
-                "approval_required": False
+                "approval_required": False,
             }
 
         if target_path.is_dir():
@@ -261,7 +255,7 @@ class LocalRestrictedExecutor(BaseExecutor):
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_local",
                 "error": f"Path '{filename}' is a directory, not an executable file.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         # 2b. Static AST safety check
@@ -280,11 +274,13 @@ class LocalRestrictedExecutor(BaseExecutor):
                     f"Security violation in '{filename}': {safety_error} "
                     "Please rewrite the code without importing restricted modules or accessing paths outside the workspace."
                 ),
-                "approval_required": False
+                "approval_required": False,
             }
 
         # 3. Determine timeout threshold
-        effective_timeout = timeout if timeout is not None else self.config.execution_timeout_seconds
+        effective_timeout = (
+            timeout if timeout is not None else self.config.execution_timeout_seconds
+        )
 
         # 4. Prepare execution environment
         child_env = build_sanitized_environment(self.config.workspace_dir)
@@ -298,7 +294,7 @@ class LocalRestrictedExecutor(BaseExecutor):
                 env=child_env,
                 capture_output=True,
                 text=True,
-                timeout=effective_timeout
+                timeout=effective_timeout,
             )
             elapsed = time.perf_counter() - start_time
 
@@ -311,15 +307,25 @@ class LocalRestrictedExecutor(BaseExecutor):
                 "timed_out": False,
                 "execution_time_seconds": round(elapsed, 4),
                 "mode": "restricted_local",
-                "error": None if process.returncode == 0 else "Execution failed with non-zero exit code.",
-                "approval_required": False
+                "error": None
+                if process.returncode == 0
+                else "Execution failed with non-zero exit code.",
+                "approval_required": False,
             }
             return _truncate_output(res, self.config.max_tool_output_chars)
 
         except subprocess.TimeoutExpired as exc:
             elapsed = time.perf_counter() - start_time
-            stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", "replace") if exc.stdout else "")
-            stderr = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr.decode("utf-8", "replace") if exc.stderr else "")
+            stdout = (
+                exc.stdout
+                if isinstance(exc.stdout, str)
+                else (exc.stdout.decode("utf-8", "replace") if exc.stdout else "")
+            )
+            stderr = (
+                exc.stderr
+                if isinstance(exc.stderr, str)
+                else (exc.stderr.decode("utf-8", "replace") if exc.stderr else "")
+            )
 
             return {
                 "success": False,
@@ -331,7 +337,7 @@ class LocalRestrictedExecutor(BaseExecutor):
                 "execution_time_seconds": round(elapsed, 4),
                 "mode": "restricted_local",
                 "error": f"Execution timed out after {effective_timeout} seconds (potential infinite loop).",
-                "approval_required": False
+                "approval_required": False,
             }
 
         except Exception as exc:
@@ -346,15 +352,12 @@ class LocalRestrictedExecutor(BaseExecutor):
                 "execution_time_seconds": round(elapsed, 4),
                 "mode": "restricted_local",
                 "error": f"Unexpected execution error: {exc}",
-                "approval_required": False
+                "approval_required": False,
             }
 
 
 def execute_python(
-    filename: str,
-    approved: bool = False,
-    timeout: int | None = None,
-    config: Config | None = None
+    filename: str, approved: bool = False, timeout: int | None = None, config: Config | None = None
 ) -> dict[str, Any]:
     """
     Functional entry point for executing Python scripts in the workspace.
@@ -372,10 +375,7 @@ DANGEROUS_COMMAND_TOKENS = {"rm", "sudo", "curl", "wget", "type"}
 
 
 def _validate_shell_argument(
-    arg: str,
-    orig_arg: str,
-    workspace_dir: Path,
-    project_root: Path
+    arg: str, orig_arg: str, workspace_dir: Path, project_root: Path
 ) -> str | None:
     """
     Validate a single command argument against sandbox escape attempts.
@@ -384,7 +384,7 @@ def _validate_shell_argument(
     # 1. Reject absolute paths across platforms
     if arg.startswith("/") or arg.startswith("\\"):
         return f"Security violation: Absolute path '{orig_arg}' is forbidden."
-    if re.match(r'^[a-zA-Z]:', orig_arg) or re.match(r'^[a-zA-Z]:', arg):
+    if re.match(r"^[a-zA-Z]:", orig_arg) or re.match(r"^[a-zA-Z]:", arg):
         return f"Security violation: Absolute path with drive letter '{orig_arg}' is forbidden."
     if orig_arg.startswith("\\\\") or arg.startswith("//"):
         return f"Security violation: UNC network path '{orig_arg}' is forbidden."
@@ -409,8 +409,8 @@ def _validate_shell_argument(
             val.startswith("/")
             or val.startswith("\\")
             or val.startswith("~")
-            or re.match(r'^[a-zA-Z]:', val_orig)
-            or re.match(r'^[a-zA-Z]:', val)
+            or re.match(r"^[a-zA-Z]:", val_orig)
+            or re.match(r"^[a-zA-Z]:", val)
             or "/" in val
             or "\\" in val_orig
             or ".." in val
@@ -431,9 +431,8 @@ def _validate_shell_argument(
     # 5. Path resolution & jail check
     target_candidate = workspace_dir / arg
     looks_like_path = (
-        ("/" in arg or "\\" in orig_arg or re.search(r'\.[a-zA-Z0-9_-]+$', arg))
-        and not arg.startswith("-")
-    )
+        "/" in arg or "\\" in orig_arg or re.search(r"\.[a-zA-Z0-9_-]+$", arg)
+    ) and not arg.startswith("-")
     if looks_like_path or target_candidate.is_symlink():
         try:
             resolved = target_candidate.resolve()
@@ -444,7 +443,9 @@ def _validate_shell_argument(
     return None
 
 
-def _validate_pytest_subargs(subargs: list[str], orig_subargs: list[str], workspace_dir: Path, project_root: Path) -> str | None:
+def _validate_pytest_subargs(
+    subargs: list[str], orig_subargs: list[str], workspace_dir: Path, project_root: Path
+) -> str | None:
     """Validate arguments passed to pytest or python -m pytest and AST-scan test targets."""
     safe_flags = {"-q", "-v", "-x", "-s", "--tb=short"}
     target_paths: list[Path] = []
@@ -470,7 +471,9 @@ def _validate_pytest_subargs(subargs: list[str], orig_subargs: list[str], worksp
             elif arg == "--cov" or arg.startswith("--cov="):
                 if arg.startswith("--cov="):
                     cov_target = arg.split("=", 1)[1]
-                    c_err = _validate_shell_argument(cov_target, cov_target, workspace_dir, project_root)
+                    c_err = _validate_shell_argument(
+                        cov_target, cov_target, workspace_dir, project_root
+                    )
                     if c_err:
                         return c_err
                 i += 1
@@ -524,12 +527,16 @@ def _validate_pytest_subargs(subargs: list[str], orig_subargs: list[str], worksp
                 files_to_scan.append(t)
             elif t.is_dir():
                 for pyf in t.rglob("*.py"):
-                    if not any(part in skip_dirs for part in pyf.relative_to(workspace_dir.resolve()).parts):
+                    if not any(
+                        part in skip_dirs for part in pyf.relative_to(workspace_dir.resolve()).parts
+                    ):
                         files_to_scan.append(pyf)
     else:
         # Default target is the workspace directory
         for pyf in workspace_dir.rglob("*.py"):
-            if not any(part in skip_dirs for part in pyf.relative_to(workspace_dir.resolve()).parts):
+            if not any(
+                part in skip_dirs for part in pyf.relative_to(workspace_dir.resolve()).parts
+            ):
                 files_to_scan.append(pyf)
 
     for py_file in files_to_scan:
@@ -546,7 +553,9 @@ def _validate_pytest_subargs(subargs: list[str], orig_subargs: list[str], worksp
     return None
 
 
-def _validate_pip_subargs(subargs: list[str], orig_subargs: list[str], workspace_dir: Path, project_root: Path) -> str | None:
+def _validate_pip_subargs(
+    subargs: list[str], orig_subargs: list[str], workspace_dir: Path, project_root: Path
+) -> str | None:
     """Validate arguments passed to pip."""
     if not subargs or subargs[0] != "install":
         return "Security violation: pip usage is restricted: only 'pip install' is permitted."
@@ -567,11 +576,15 @@ def _validate_pip_subargs(subargs: list[str], orig_subargs: list[str], workspace
 
         # Check for URLs and git
         if pkg.startswith("git+") or "://" in pkg:
-            return f"Security violation: Remote package URL '{orig_p}' is forbidden for pip install."
+            return (
+                f"Security violation: Remote package URL '{orig_p}' is forbidden for pip install."
+            )
 
         # Check for wheel and path files
         if pkg.endswith(".whl") or "/" in pkg or "\\" in orig_p or pkg.startswith("."):
-            return f"Security violation: File path or wheel '{orig_p}' is forbidden for pip install."
+            return (
+                f"Security violation: File path or wheel '{orig_p}' is forbidden for pip install."
+            )
 
         # Validate general arg safety
         gen_err = _validate_shell_argument(pkg, orig_p, workspace_dir, project_root)
@@ -583,7 +596,7 @@ def _validate_pip_subargs(subargs: list[str], orig_subargs: list[str], workspace
                 return f"Security violation: Unrecognized or unsafe pip flag '{orig_p}'."
         else:
             # Package name regex check
-            if not re.match(r'^[a-zA-Z0-9_.-]+$', pkg):
+            if not re.match(r"^[a-zA-Z0-9_.-]+$", pkg):
                 return f"Security violation: Invalid package name '{orig_p}' for pip install."
 
     return None
@@ -659,7 +672,7 @@ def run_shell(
     approved: bool = False,
     timeout: int | None = None,
     config: Config | None = None,
-    cmd: Any | None = None
+    cmd: Any | None = None,
 ) -> dict[str, Any]:
     """
     Run an approved allowlisted command inside the sandboxed workspace without shell=True.
@@ -700,7 +713,7 @@ def run_shell(
             "execution_time_seconds": 0.0,
             "mode": "restricted_shell",
             "error": "Command string cannot be empty.",
-            "approval_required": False
+            "approval_required": False,
         }
 
     # 1. Enforce Human-in-the-Loop approval gate
@@ -715,7 +728,7 @@ def run_shell(
             "execution_time_seconds": 0.0,
             "mode": "restricted_shell",
             "error": "Execution of shell commands requires explicit user approval.",
-            "approval_required": True
+            "approval_required": True,
         }
 
     # 2. Check forbidden operators and traversal in raw command string
@@ -731,7 +744,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": f"Security violation: Forbidden operator or character '{op}' in command.",
-                "approval_required": False
+                "approval_required": False,
             }
 
     if ".." in command:
@@ -745,7 +758,7 @@ def run_shell(
             "execution_time_seconds": 0.0,
             "mode": "restricted_shell",
             "error": "Security violation: Path traversal '..' is strictly forbidden.",
-            "approval_required": False
+            "approval_required": False,
         }
 
     # 3. Parse command arguments
@@ -764,7 +777,7 @@ def run_shell(
             "execution_time_seconds": 0.0,
             "mode": "restricted_shell",
             "error": f"Failed to parse command line: {exc}",
-            "approval_required": False
+            "approval_required": False,
         }
 
     if not args:
@@ -778,7 +791,7 @@ def run_shell(
             "execution_time_seconds": 0.0,
             "mode": "restricted_shell",
             "error": "Parsed command is empty.",
-            "approval_required": False
+            "approval_required": False,
         }
 
     # Check for dangerous command tokens
@@ -794,7 +807,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": f"Security violation: Command '{token}' is strictly forbidden.",
-                "approval_required": False
+                "approval_required": False,
             }
 
     base_cmd = Path(args[0]).name.lower()
@@ -812,7 +825,7 @@ def run_shell(
             "execution_time_seconds": 0.0,
             "mode": "restricted_shell",
             "error": f"Command '{base_cmd}' is not in the allowlist ({sorted(ALLOWED_COMMANDS)}).",
-            "approval_required": False
+            "approval_required": False,
         }
 
     workspace_dir = cfg.workspace_dir
@@ -833,7 +846,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": arg_err,
-                "approval_required": False
+                "approval_required": False,
             }
 
     # 4. Command-specific validation and execution
@@ -859,7 +872,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation: Path '{args[1]}' escapes workspace boundary.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
         else:
             return {
@@ -872,7 +885,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": "ls accepts at most one optional relative path.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         ls_res = _builtin_ls(target_path)
@@ -887,7 +900,7 @@ def run_shell(
             "execution_time_seconds": round(elapsed, 4),
             "mode": "restricted_shell",
             "error": ls_res["error"],
-            "approval_required": False
+            "approval_required": False,
         }
         return _truncate_output(res, cfg.max_tool_output_chars)
 
@@ -904,7 +917,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": "cat requires exactly one target file argument.",
-                "approval_required": False
+                "approval_required": False,
             }
         try:
             target_path = (workspace_dir / args[1]).resolve()
@@ -920,7 +933,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": f"Security violation: Path '{args[1]}' escapes workspace boundary.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         cat_res = _builtin_cat(target_path)
@@ -935,7 +948,7 @@ def run_shell(
             "execution_time_seconds": round(elapsed, 4),
             "mode": "restricted_shell",
             "error": cat_res["error"],
-            "approval_required": False
+            "approval_required": False,
         }
         return _truncate_output(res, cfg.max_tool_output_chars)
 
@@ -953,7 +966,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": pip_err,
-                "approval_required": False
+                "approval_required": False,
             }
         exec_args = [sys.executable, "-m", "pip"] + args[1:]
 
@@ -971,7 +984,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": pytest_err,
-                "approval_required": False
+                "approval_required": False,
             }
         exec_args = [sys.executable, "-m", "pytest"] + args[1:]
 
@@ -988,7 +1001,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": "py_compile requires at least one target .py file.",
-                "approval_required": False
+                "approval_required": False,
             }
         for f_arg, raw_f in zip(args[1:], raw_args[1:]):
             f_err = _validate_shell_argument(f_arg, raw_f, workspace_dir, project_root)
@@ -1003,7 +1016,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f_err,
-                    "approval_required": False
+                    "approval_required": False,
                 }
             if not f_arg.endswith(".py"):
                 return {
@@ -1016,7 +1029,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation: py_compile target '{raw_f}' must end with .py.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
         exec_args = [sys.executable, "-m", "py_compile"] + args[1:]
 
@@ -1033,7 +1046,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": "python requires a target script or '-m pytest'.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         first_arg = args[1]
@@ -1050,7 +1063,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": "Security violation: Flag '-c' is forbidden for python.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         if first_arg == "-":
@@ -1064,7 +1077,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": "Security violation: Standard input '-' is forbidden for python.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         if first_arg in {"-i", "-x"}:
@@ -1078,7 +1091,7 @@ def run_shell(
                 "execution_time_seconds": 0.0,
                 "mode": "restricted_shell",
                 "error": f"Security violation: Flag '{orig_first}' is forbidden for python.",
-                "approval_required": False
+                "approval_required": False,
             }
 
         if first_arg == "-m":
@@ -1094,10 +1107,12 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation: Only 'python -m pytest' or 'python -m py_compile' is permitted. '-m {target_mod}' is forbidden.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
             if args[2] == "pytest":
-                pytest_err = _validate_pytest_subargs(args[3:], raw_args[3:], workspace_dir, project_root)
+                pytest_err = _validate_pytest_subargs(
+                    args[3:], raw_args[3:], workspace_dir, project_root
+                )
                 if pytest_err:
                     return {
                         "success": False,
@@ -1109,7 +1124,7 @@ def run_shell(
                         "execution_time_seconds": 0.0,
                         "mode": "restricted_shell",
                         "error": pytest_err,
-                        "approval_required": False
+                        "approval_required": False,
                     }
                 needs_cov = any(a == "--cov" or a.startswith("--cov=") for a in args[3:])
                 py_exe = _resolve_pytest_executable(workspace_dir, needs_cov=needs_cov)
@@ -1126,7 +1141,7 @@ def run_shell(
                         "execution_time_seconds": 0.0,
                         "mode": "restricted_shell",
                         "error": "py_compile requires at least one target .py file.",
-                        "approval_required": False
+                        "approval_required": False,
                     }
                 for f_arg, raw_f in zip(args[3:], raw_args[3:]):
                     f_err = _validate_shell_argument(f_arg, raw_f, workspace_dir, project_root)
@@ -1141,7 +1156,7 @@ def run_shell(
                             "execution_time_seconds": 0.0,
                             "mode": "restricted_shell",
                             "error": f_err,
-                            "approval_required": False
+                            "approval_required": False,
                         }
                     if not f_arg.endswith(".py"):
                         return {
@@ -1154,7 +1169,7 @@ def run_shell(
                             "execution_time_seconds": 0.0,
                             "mode": "restricted_shell",
                             "error": f"Security violation: py_compile target '{raw_f}' must end with .py.",
-                            "approval_required": False
+                            "approval_required": False,
                         }
                 exec_args = [sys.executable, "-m", "py_compile"] + args[3:]
         else:
@@ -1169,7 +1184,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation: Unrecognized python flag '{orig_first}'.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
 
             if not first_arg.endswith(".py"):
@@ -1183,7 +1198,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation: Target script '{orig_first}' must have a .py extension.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
 
             try:
@@ -1200,7 +1215,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation: Script '{orig_first}' escapes workspace boundary.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
 
             if not script_path.exists():
@@ -1214,7 +1229,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Script '{orig_first}' not found inside workspace.",
-                    "approval_required": False
+                    "approval_required": False,
                 }
 
             ast_err = check_python_script_safety(script_path)
@@ -1229,7 +1244,7 @@ def run_shell(
                     "execution_time_seconds": 0.0,
                     "mode": "restricted_shell",
                     "error": f"Security violation in '{orig_first}': {ast_err}",
-                    "approval_required": False
+                    "approval_required": False,
                 }
 
             exec_args = [sys.executable, str(script_path)] + args[2:]
@@ -1245,7 +1260,7 @@ def run_shell(
             capture_output=True,
             text=True,
             timeout=effective_timeout,
-            shell=False
+            shell=False,
         )
         elapsed = time.perf_counter() - start_time
 
@@ -1259,14 +1274,22 @@ def run_shell(
             "execution_time_seconds": round(elapsed, 4),
             "mode": "restricted_shell",
             "error": None if process.returncode == 0 else "Command exited with non-zero exit code.",
-            "approval_required": False
+            "approval_required": False,
         }
         return _truncate_output(res, cfg.max_tool_output_chars)
 
     except subprocess.TimeoutExpired as exc:
         elapsed = time.perf_counter() - start_time
-        stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", "replace") if exc.stdout else "")
-        stderr = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr.decode("utf-8", "replace") if exc.stderr else "")
+        stdout = (
+            exc.stdout
+            if isinstance(exc.stdout, str)
+            else (exc.stdout.decode("utf-8", "replace") if exc.stdout else "")
+        )
+        stderr = (
+            exc.stderr
+            if isinstance(exc.stderr, str)
+            else (exc.stderr.decode("utf-8", "replace") if exc.stderr else "")
+        )
 
         res = {
             "success": False,
@@ -1278,7 +1301,7 @@ def run_shell(
             "execution_time_seconds": round(elapsed, 4),
             "mode": "restricted_shell",
             "error": f"Command timed out after {effective_timeout} seconds.",
-            "approval_required": False
+            "approval_required": False,
         }
         return _truncate_output(res, cfg.max_tool_output_chars)
 
@@ -1294,7 +1317,7 @@ def run_shell(
             "execution_time_seconds": round(elapsed, 4),
             "mode": "restricted_shell",
             "error": f"Unexpected execution error: {exc}",
-            "approval_required": False
+            "approval_required": False,
         }
         return _truncate_output(res, cfg.max_tool_output_chars)
 
@@ -1305,7 +1328,7 @@ def run_tests(
     timeout: int | None = None,
     config: Config | None = None,
     coverage: bool = False,
-    cov_path: str | None = None
+    cov_path: str | None = None,
 ) -> dict[str, Any]:
     """
     Convenience wrapper that runs pytest inside workspace/ and returns a compact
@@ -1340,8 +1363,9 @@ def run_tests(
                     "total": 0,
                     "passed": 0,
                     "failed": 0,
+                    "skipped": 0,
                     "failures": [],
-                    "coverage": 0.0
+                    "coverage": 0.0,
                 }
             pytest_target = str(target.relative_to(cfg.workspace_dir.resolve())).replace("\\", "/")
         except (PermissionError, ValueError) as err:
@@ -1356,28 +1380,24 @@ def run_tests(
                 "total": 0,
                 "passed": 0,
                 "failed": 0,
+                "skipped": 0,
                 "failures": [],
-                "coverage": 0.0
+                "coverage": 0.0,
             }
     else:
         pytest_target = ""
 
-    # Build pytest command: run pytest module via sys.executable
-    cmd_parts = ["python", "-m", "pytest", "-q"]
+    # Build pytest command: run pytest module via sys.executable (avoid -q stacking with pytest.ini)
+    cmd_parts = ["python", "-m", "pytest"]
     if coverage:
         c_dir = cov_path or "src"
-        cmd_parts.extend([f"--cov={c_dir}", "--cov-report=term-missing"])
+        cmd_parts.extend([f"--cov={c_dir}", "--cov-report=term-missing", "--cov-report=html"])
     if pytest_target:
         cmd_parts.append(pytest_target)
     cmd_str = " ".join(cmd_parts)
 
     shell_cfg = replace(cfg, max_tool_output_chars=0)
-    shell_result = run_shell(
-        command=cmd_str,
-        approved=approved,
-        timeout=timeout,
-        config=shell_cfg
-    )
+    shell_result = run_shell(command=cmd_str, approved=approved, timeout=timeout, config=shell_cfg)
 
     if not shell_result.get("success", False) and shell_result.get("approval_required"):
         return {
@@ -1393,8 +1413,9 @@ def run_tests(
             "total": 0,
             "passed": 0,
             "failed": 0,
+            "skipped": 0,
             "failures": [],
-            "coverage": 0.0
+            "coverage": 0.0,
         }
 
     stdout = shell_result.get("stdout", "")
@@ -1416,7 +1437,9 @@ def run_tests(
             collection_errors.append(err_target)
 
     # Derive compact summary
-    summary = "Tests passed successfully" if exit_code == 0 else f"{len(failed_tests)} test(s) failed"
+    summary = (
+        "Tests passed successfully" if exit_code == 0 else f"{len(failed_tests)} test(s) failed"
+    )
     if shell_result.get("timed_out"):
         summary = "Test run timed out"
     elif collection_errors and not failed_tests:
@@ -1424,22 +1447,26 @@ def run_tests(
     elif shell_result.get("error") and exit_code != 0 and not failed_tests:
         summary = shell_result.get("error")
 
-    # Parse passed, failed, and error counts from pytest summary before any truncation
-    passed_m = re.search(r'(\d+)\s+passed', combined_out)
-    failed_m = re.search(r'(\d+)\s+failed', combined_out)
-    error_m = re.search(r'(\d+)\s+error', combined_out)
-    passed_count = int(passed_m.group(1)) if passed_m else (1 if exit_code == 0 and not failed_tests else 0)
+    # Parse passed, failed, skipped, and error counts from pytest summary before any truncation
+    passed_m = re.search(r"(\d+)\s+passed", combined_out)
+    failed_m = re.search(r"(\d+)\s+failed", combined_out)
+    skipped_m = re.search(r"(\d+)\s+skipped", combined_out)
+    error_m = re.search(r"(\d+)\s+error", combined_out)
+    passed_count = (
+        int(passed_m.group(1)) if passed_m else (1 if exit_code == 0 and not failed_tests else 0)
+    )
+    skipped_count = int(skipped_m.group(1)) if skipped_m else 0
     err_count = int(error_m.group(1)) if error_m else len(collection_errors)
     failed_count = int(failed_m.group(1)) if failed_m else len(failed_tests)
     if exit_code not in (0, None) and failed_count == 0 and err_count > 0:
         failed_count = err_count
     elif exit_code not in (0, None) and failed_count == 0 and passed_count == 0:
         failed_count = 1
-    total_count = passed_count + failed_count
+    total_count = passed_count + failed_count + skipped_count
 
     # Parse coverage percentage if present
     cov_percent = 0.0
-    cov_m = re.search(r'TOTAL\s+\d+\s+\d+(?:\s+\d+\s+\d+)?\s+(\d+(?:\.\d+)?)%', combined_out)
+    cov_m = re.search(r"TOTAL\s+\d+\s+\d+(?:\s+\d+\s+\d+)?\s+(\d+(?:\.\d+)?)%", combined_out)
     if cov_m:
         try:
             cov_percent = float(cov_m.group(1))
@@ -1455,9 +1482,11 @@ def run_tests(
         marker_pat = re.compile(rf"_+\s+{re.escape(short_name)}\s+_+")
         m = marker_pat.search(full_tb)
         if m:
-            rest = full_tb[m.start():]
-            nxt = re.search(r"\n_{3,}\s+[^\n]+\s+_{3,}\n|\n={3,}\s+(?:tests coverage|short test summary)", rest)
-            section = rest[:nxt.start()] if nxt else rest
+            rest = full_tb[m.start() :]
+            nxt = re.search(
+                r"\n_{3,}\s+[^\n]+\s+_{3,}\n|\n={3,}\s+(?:tests coverage|short test summary)", rest
+            )
+            section = rest[: nxt.start()] if nxt else rest
             return section.strip()[:1500]
         return tb_tail
 
@@ -1465,21 +1494,25 @@ def run_tests(
     failures_list: list[dict[str, Any]] = []
     for ft in failed_tests:
         tb_snip = _extract_test_traceback(ft)
-        failures_list.append({
-            "test": ft,
-            "error": f"Failure in {ft}",
-            "traceback": tb_snip,
-            "traceback_summary": tb_snip,
-        })
+        failures_list.append(
+            {
+                "test": ft,
+                "error": f"Failure in {ft}",
+                "traceback": tb_snip,
+                "traceback_summary": tb_snip,
+            }
+        )
 
     if not failures_list and exit_code not in (0, None):
         err_target = collection_errors[0] if collection_errors else (path or "tests")
-        failures_list.append({
-            "test": f"{err_target}::<collection_error>",
-            "error": summary or "Pytest execution/collection failed with non-zero exit code.",
-            "traceback": tb_tail,
-            "traceback_summary": tb_tail,
-        })
+        failures_list.append(
+            {
+                "test": f"{err_target}::<collection_error>",
+                "error": summary or "Pytest execution/collection failed with non-zero exit code.",
+                "traceback": tb_tail,
+                "traceback_summary": tb_tail,
+            }
+        )
 
     res_out = {
         "success": (exit_code == 0),
@@ -1494,10 +1527,10 @@ def run_tests(
         "total": total_count,
         "passed": passed_count,
         "failed": failed_count,
+        "skipped": skipped_count,
         "failures": failures_list,
         "coverage": cov_percent,
         "error": shell_result.get("error"),
-        "approval_required": False
+        "approval_required": False,
     }
     return _truncate_output(res_out, cfg.max_tool_output_chars)
-

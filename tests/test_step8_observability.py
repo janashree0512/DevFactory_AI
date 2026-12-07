@@ -158,14 +158,66 @@ class TestMetricsAggregation:
 
         # 2. events.jsonl
         events = [
-            {"stage": "requirements", "agent": "RequirementsAgent", "event_type": "tool_call", "details": {"tool": "create_file"}},
-            {"stage": "requirements", "agent": "RequirementsAgent", "event_type": "agent_finish", "details": {"prompt_tokens": 2000, "completion_tokens": 1000, "tokens": 3000, "iterations": 1, "duration": 1.0}},
-            {"stage": "design", "agent": "DesignAgent", "event_type": "tool_call", "details": {"tool": "read_file"}},
-            {"stage": "design", "agent": "DesignAgent", "event_type": "tool_call", "details": {"tool": "create_file"}},
-            {"stage": "design", "agent": "DesignAgent", "event_type": "repair_retry", "details": {"reason": "Schema fix"}},
-            {"stage": "design", "agent": "DesignAgent", "event_type": "agent_finish", "details": {"prompt_tokens": 2500, "completion_tokens": 1500, "tokens": 4000, "iterations": 2, "duration": 1.5}},
-            {"stage": "development", "agent": "DeveloperAgent", "event_type": "tool_call", "details": {"tool": "create_file"}},
-            {"stage": "development", "agent": "DeveloperAgent", "event_type": "compile_failure", "details": {"file": "src/main.py"}},
+            {
+                "stage": "requirements",
+                "agent": "RequirementsAgent",
+                "event_type": "tool_call",
+                "details": {"tool": "create_file"},
+            },
+            {
+                "stage": "requirements",
+                "agent": "RequirementsAgent",
+                "event_type": "agent_finish",
+                "details": {
+                    "prompt_tokens": 2000,
+                    "completion_tokens": 1000,
+                    "tokens": 3000,
+                    "iterations": 1,
+                    "duration": 1.0,
+                },
+            },
+            {
+                "stage": "design",
+                "agent": "DesignAgent",
+                "event_type": "tool_call",
+                "details": {"tool": "read_file"},
+            },
+            {
+                "stage": "design",
+                "agent": "DesignAgent",
+                "event_type": "tool_call",
+                "details": {"tool": "create_file"},
+            },
+            {
+                "stage": "design",
+                "agent": "DesignAgent",
+                "event_type": "repair_retry",
+                "details": {"reason": "Schema fix"},
+            },
+            {
+                "stage": "design",
+                "agent": "DesignAgent",
+                "event_type": "agent_finish",
+                "details": {
+                    "prompt_tokens": 2500,
+                    "completion_tokens": 1500,
+                    "tokens": 4000,
+                    "iterations": 2,
+                    "duration": 1.5,
+                },
+            },
+            {
+                "stage": "development",
+                "agent": "DeveloperAgent",
+                "event_type": "tool_call",
+                "details": {"tool": "create_file"},
+            },
+            {
+                "stage": "development",
+                "agent": "DeveloperAgent",
+                "event_type": "compile_failure",
+                "details": {"file": "src/main.py"},
+            },
         ]
         with open(run_dir / "events.jsonl", "w", encoding="utf-8") as f:
             for ev in events:
@@ -239,13 +291,90 @@ def full_run_environment(tmp_path):
         "total_iterations": 4,
         "total_duration": 6.2,
         "stages": {
-            "requirements": {"status": "completed", "attempts": 1, "tokens": 2000, "iterations": 1, "duration": 1.0, "gate_name": "G1", "gate_passed": True, "gate_message": "Gate G1 passed", "agent_invoked": True, "reused": False},
-            "design": {"status": "completed", "attempts": 1, "tokens": 3000, "iterations": 1, "duration": 1.2, "gate_name": "G2", "gate_passed": True, "gate_message": "Gate G2 passed", "agent_invoked": True, "reused": False},
-            "development": {"status": "completed", "attempts": 1, "tokens": 5000, "iterations": 1, "duration": 2.0, "gate_name": "G3", "gate_passed": True, "gate_message": "Gate G3 passed", "agent_invoked": True, "reused": False},
-            "testing": {"status": "completed", "attempts": 1, "tokens": 3000, "iterations": 1, "duration": 1.0, "gate_name": "G4", "gate_passed": True, "gate_message": "Gate G4 passed", "agent_invoked": True, "reused": False},
-            "debugging": {"status": "skipped", "attempts": 1, "tokens": 0, "iterations": 0, "duration": 0.0, "gate_name": "G4", "gate_passed": True, "gate_message": "Debugging skipped: zero test failures", "agent_invoked": False, "reused": False},
-            "review": {"status": "completed", "attempts": 1, "tokens": 1000, "iterations": 1, "duration": 0.5, "gate_name": "G5", "gate_passed": True, "gate_message": "Gate G5 passed", "agent_invoked": True, "reused": False},
-            "documentation": {"status": "completed", "attempts": 1, "tokens": 1000, "iterations": 1, "duration": 0.5, "gate_name": "G6", "gate_passed": True, "gate_message": "Gate G6 passed", "agent_invoked": True, "reused": False},
+            "requirements": {
+                "status": "completed",
+                "attempts": 1,
+                "tokens": 2000,
+                "iterations": 1,
+                "duration": 1.0,
+                "gate_name": "G1",
+                "gate_passed": True,
+                "gate_message": "Gate G1 passed",
+                "agent_invoked": True,
+                "reused": False,
+            },
+            "design": {
+                "status": "completed",
+                "attempts": 1,
+                "tokens": 3000,
+                "iterations": 1,
+                "duration": 1.2,
+                "gate_name": "G2",
+                "gate_passed": True,
+                "gate_message": "Gate G2 passed",
+                "agent_invoked": True,
+                "reused": False,
+            },
+            "development": {
+                "status": "completed",
+                "attempts": 1,
+                "tokens": 5000,
+                "iterations": 1,
+                "duration": 2.0,
+                "gate_name": "G3",
+                "gate_passed": True,
+                "gate_message": "Gate G3 passed",
+                "agent_invoked": True,
+                "reused": False,
+            },
+            "testing": {
+                "status": "completed",
+                "attempts": 1,
+                "tokens": 3000,
+                "iterations": 1,
+                "duration": 1.0,
+                "gate_name": "G4",
+                "gate_passed": True,
+                "gate_message": "Gate G4 passed",
+                "agent_invoked": True,
+                "reused": False,
+            },
+            "debugging": {
+                "status": "skipped",
+                "attempts": 1,
+                "tokens": 0,
+                "iterations": 0,
+                "duration": 0.0,
+                "gate_name": "G4",
+                "gate_passed": True,
+                "gate_message": "Debugging skipped: zero test failures",
+                "agent_invoked": False,
+                "reused": False,
+            },
+            "review": {
+                "status": "completed",
+                "attempts": 1,
+                "tokens": 1000,
+                "iterations": 1,
+                "duration": 0.5,
+                "gate_name": "G5",
+                "gate_passed": True,
+                "gate_message": "Gate G5 passed",
+                "agent_invoked": True,
+                "reused": False,
+            },
+            "documentation": {
+                "status": "completed",
+                "attempts": 1,
+                "tokens": 1000,
+                "iterations": 1,
+                "duration": 0.5,
+                "gate_name": "G6",
+                "gate_passed": True,
+                "gate_message": "Gate G6 passed",
+                "agent_invoked": True,
+                "reused": False,
+            },
         },
     }
     (run_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
@@ -265,7 +394,12 @@ def full_run_environment(tmp_path):
     # 3. review.json
     review = {
         "findings": [
-            {"file": "src/auth.py", "line": 25, "severity": "minor", "message": "Missing docstring on helper function"}
+            {
+                "file": "src/auth.py",
+                "line": 25,
+                "severity": "minor",
+                "message": "Missing docstring on helper function",
+            }
         ]
     }
     (art_dir / "review.json").write_text(json.dumps(review), encoding="utf-8")
@@ -316,11 +450,21 @@ class TestReportGeneration:
 
         # Inject fake secret into review.json
         review_file = base_dir / run_id / "artifacts" / "review.json"
-        review_file.write_text(json.dumps({
-            "findings": [
-                {"file": "src/config.py", "line": 10, "severity": "critical", "message": f"Found key {fake_secret}"}
-            ]
-        }), encoding="utf-8")
+        review_file.write_text(
+            json.dumps(
+                {
+                    "findings": [
+                        {
+                            "file": "src/config.py",
+                            "line": 10,
+                            "severity": "critical",
+                            "message": f"Found key {fake_secret}",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
 
         report_md = generate_run_report(run_id=run_id, base_dir=base_dir)
 

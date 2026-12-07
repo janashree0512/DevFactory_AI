@@ -24,7 +24,7 @@ def render_sidebar(
     history: list[dict[str, Any]],
     workspace_dir: Path,
     on_new_task: Callable[[], None],
-    on_select_history: Callable[[int], None]
+    on_select_history: Callable[[int], None],
 ) -> dict[str, Any]:
     """
     Render the sidebar and return modified runtime settings.
@@ -48,7 +48,10 @@ def render_sidebar(
         else:
             for pf in sorted(py_files):
                 size = pf.stat().st_size
-                st.markdown(f"- `{pf.name}` <span style='color: #6B7280; font-size: 0.75rem;'>({size}B)</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"- `{pf.name}` <span style='color: #6B7280; font-size: 0.75rem;'>({size}B)</span>",
+                    unsafe_allow_html=True,
+                )
 
         st.divider()
 
@@ -61,7 +64,11 @@ def render_sidebar(
                 real_idx = len(history) - 1 - idx
                 status_icon = "🟢" if item.get("success") else "🔴"
                 task_snippet = item.get("task", "Task")[:30] + "..."
-                if st.button(f"{status_icon} {task_snippet}", key=f"hist_{real_idx}", use_container_width=True):
+                if st.button(
+                    f"{status_icon} {task_snippet}",
+                    key=f"hist_{real_idx}",
+                    use_container_width=True,
+                ):
                     on_select_history(real_idx)
 
         st.divider()
@@ -73,19 +80,15 @@ def render_sidebar(
         if config.model_name and config.model_name not in model_options:
             model_options.append(config.model_name)
 
-        current_selection = config.model_name if config.model_name in model_options else DEFAULT_MODEL
+        current_selection = (
+            config.model_name if config.model_name in model_options else DEFAULT_MODEL
+        )
         selected_model = st.selectbox(
-            "Model",
-            model_options,
-            index=model_options.index(current_selection)
+            "Model", model_options, index=model_options.index(current_selection)
         )
 
         max_iter = st.slider(
-            "Max Iterations",
-            min_value=3,
-            max_value=20,
-            value=config.max_iterations,
-            step=1
+            "Max Iterations", min_value=3, max_value=20, value=config.max_iterations, step=1
         )
 
         timeout = st.slider(
@@ -93,12 +96,11 @@ def render_sidebar(
             min_value=2,
             max_value=30,
             value=config.execution_timeout_seconds,
-            step=1
+            step=1,
         )
 
         require_approval = st.checkbox(
-            "Require Manual Approval Before Execution",
-            value=config.require_user_approval
+            "Require Manual Approval Before Execution", value=config.require_user_approval
         )
 
         # Setup Check Status in Sidebar
@@ -119,5 +121,5 @@ def render_sidebar(
             "model_name": selected_model,
             "max_iterations": max_iter,
             "timeout": timeout,
-            "require_approval": require_approval
+            "require_approval": require_approval,
         }

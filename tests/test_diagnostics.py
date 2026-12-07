@@ -13,8 +13,8 @@ class TestErrorDiagnostics:
     def test_diagnose_syntax_error(self):
         stderr = (
             '  File "workspace/calc_syntax.py", line 6\n'
-            '    def add_numbers(a, b\n'
-            '                        ^\n'
+            "    def add_numbers(a, b\n"
+            "                        ^\n"
             "SyntaxError: '(' was never closed\n"
         )
         report = parse_execution_error(stdout="", stderr=stderr, exit_code=1)
@@ -24,13 +24,16 @@ class TestErrorDiagnostics:
         assert report.exception_name == "SyntaxError"
         assert report.failed_line == 6
         assert "calc_syntax.py" in report.failed_file
-        assert "unmatched parentheses" in report.actionable_suggestion.lower() or "syntax issue" in report.actionable_suggestion.lower()
+        assert (
+            "unmatched parentheses" in report.actionable_suggestion.lower()
+            or "syntax issue" in report.actionable_suggestion.lower()
+        )
 
     def test_diagnose_indentation_error(self):
         stderr = (
             '  File "workspace/calc_indent.py", line 3\n'
             '    print("indented incorrectly")\n'
-            'IndentationError: unexpected indent\n'
+            "IndentationError: unexpected indent\n"
         )
         report = parse_execution_error(stdout="", stderr=stderr, exit_code=1)
 
@@ -85,10 +88,7 @@ class TestErrorDiagnostics:
 
     def test_diagnose_timeout_infinite_loop(self):
         report = parse_execution_error(
-            stdout="Starting while loop...",
-            stderr="",
-            exit_code=-1,
-            timed_out=True
+            stdout="Starting while loop...", stderr="", exit_code=-1, timed_out=True
         )
 
         assert report.category == "timeout"
@@ -100,7 +100,7 @@ class TestErrorDiagnostics:
             stdout="Process failed unexpectedly.",
             stderr="Unspecified crash occurred.",
             exit_code=137,
-            timed_out=False
+            timed_out=False,
         )
 
         assert report.category == "general_error"

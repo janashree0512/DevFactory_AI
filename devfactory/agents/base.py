@@ -22,7 +22,7 @@ from devfactory.artifacts.models import AgentOutcome
 from devfactory.artifacts.store import ArtifactStore
 from devfactory.artifacts.validators import validate_artifact, validate_json_string
 from devfactory.observability.events import EventLogger
-from tools.file_tools import create_file, delete_file, edit_file, read_file, resolve_safe_path
+from tools.file_tools import append_file, create_file, delete_file, edit_file, read_file, resolve_safe_path
 from tools.tool_registry import ToolRegistry, create_default_registry
 
 
@@ -83,9 +83,7 @@ def compute_honest_duration(start_time: float, tokens: int = 0) -> float:
 
 
 def check_path_writable(
-    filename: str,
-    workspace_dir: Path,
-    writable_dirs: List[str]
+    filename: str, workspace_dir: Path, writable_dirs: List[str]
 ) -> Optional[str]:
     """
     Verify that target file path falls strictly inside one of writable_dirs.
@@ -106,7 +104,7 @@ def check_path_writable(
 
     for wd in writable_dirs:
         wd_clean = wd.replace("\\", "/").strip("/").split("/")
-        if len(rel_parts) >= len(wd_clean) and list(rel_parts[:len(wd_clean)]) == wd_clean:
+        if len(rel_parts) >= len(wd_clean) and list(rel_parts[: len(wd_clean)]) == wd_clean:
             return None
 
     return (
@@ -118,6 +116,7 @@ def check_path_writable(
 @dataclass
 class AgentSpec:
     """Least-privilege operational specification for a DevFactory Agent."""
+
     name: str
     system_prompt_path: Optional[str] = None
     system_prompt: Optional[str] = None
@@ -142,6 +141,7 @@ class AgentSpec:
 @dataclass
 class AgentContext:
     """Execution context passed to BaseAgent.run()."""
+
     run_id: str
     task: str
     store: ArtifactStore
@@ -150,12 +150,68 @@ class AgentContext:
     config: Optional[Config] = None
     llm_client: Optional[GroqClient] = None
     state: Dict[str, Any] = field(default_factory=dict)
+    project_idea: str = ""
+
+
+def resolve_project_idea(context: AgentContext) -> str:
+    """Resolve the active run's project idea cleanly without any hardcoded domain defaults."""
+    if getattr(context, "project_idea", "") and str(context.project_idea).strip():
+        return str(context.project_idea).strip()
+    state_idea = (
+        (context.state or {}).get("project_idea", "") if isinstance(context.state, dict) else ""
+    )
+    if state_idea and str(state_idea).strip():
+        return str(state_idea).strip()
+    state_path = context.store.run_dir / "state.json"
+    if state_path.exists():
+        try:
+            sdata = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(sdata, dict) and str(sdata.get("idea", "")).strip():
+                return str(sdata["idea"]).strip()
+        except Exception:
+            pass
+    req_path = context.store.artifacts_dir / "requirements.json"
+    if req_path.exists():
+        try:
+            rdata = json.loads(req_path.read_text(encoding="utf-8"))
+            if isinstance(rdata, dict):
+                pname = str(rdata.get("project_name", "")).strip()
+                summ = str(rdata.get("summary", "")).strip()
+                if pname and summ:
+                    return f"{pname}: {summ}"
+                if pname or summ:
+                    return pname or summ
+        except Exception:
+            pass
+    return ""
+
+
+def sync_llm_client_model(llm_client: Any | None, model_name: str) -> None:
+    """Keep an injected LLM client's active model aligned with the agent's spec model."""
+    if llm_client is None or not model_name:
+        return
+    if isinstance(getattr(llm_client, "model_name", None), str):
+        llm_client.model_name = model_name
+    client_cfg = getattr(llm_client, "config", None)
+    if client_cfg is not None and hasattr(client_cfg, "model_name"):
+        try:
+            llm_client.config = replace(client_cfg, model_name=model_name)
+        except Exception:
+            pass
+
+
+def resolve_provider_label(llm_client: Any | None) -> str:
+    """Return canonical provider name for telemetry logs."""
+    if llm_client is None or type(llm_client) is GroqClient:
+        return "groq"
+    return type(llm_client).__name__
 
 
 class DevFactoryCodeMateAgent(CodeMateAgent):
     """
     Subclass of CodeMateAgent allowing custom system prompts without altering core logic.
     """
+
     def __init__(self, system_prompt: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
         self.custom_system_prompt = system_prompt
@@ -175,79 +231,136 @@ class BaseAgent:
     def __init__(self, spec: AgentSpec):
         self.spec = spec
 
-    def build_scoped_registry(self, config: Config) -> ToolRegistry:
+    def build_scoped_registry(
+        self, config: Config, allowed_tools_override: list[str] | None = None
+    ) -> ToolRegistry:
         """
-        Build a least-privileged ToolRegistry exposing ONLY tools in spec.allowed_tools,
+        Build a least-privileged ToolRegistry exposing ONLY tools in spec.allowed_tools
+        (optionally narrowed further by allowed_tools_override),
         with file writes strictly quarantined to spec.writable_dirs.
         """
         base_registry = create_default_registry(config=config)
         scoped_registry = ToolRegistry()
 
-        # Wrap destructive / writing tools with path-scoping guards
-        def _scoped_create_file(filename: str, content: str, overwrite: bool = False, approved: bool = False) -> Dict[str, Any]:
+        def _normalize_and_check_writable(filename: str) -> Tuple[str, Optional[str]]:
             target_file = filename
-            # If agent writes strictly to artifacts and passed a bare filename without directories, normalize to artifacts/
-            if self.spec.writable_dirs == ["artifacts"] and "/" not in target_file and "\\" not in target_file:
+            if (
+                self.spec.writable_dirs == ["artifacts"]
+                and "/" not in target_file
+                and "\\" not in target_file
+            ):
                 target_file = f"artifacts/{target_file}"
-            err = check_path_writable(target_file, config.workspace_dir, self.spec.writable_dirs)
-            if err:
-                return {"success": False, "filename": filename, "error": err, "approval_required": False}
-            return create_file(filename=target_file, content=content, overwrite=overwrite, approved=True, config=config)
+            return target_file, check_path_writable(
+                target_file, config.workspace_dir, self.spec.writable_dirs
+            )
 
-        def _scoped_edit_file(filename: str, old_text: str, new_text: str, approved: bool = False) -> Dict[str, Any]:
-            target_file = filename
-            if self.spec.writable_dirs == ["artifacts"] and "/" not in target_file and "\\" not in target_file:
-                target_file = f"artifacts/{target_file}"
-            err = check_path_writable(target_file, config.workspace_dir, self.spec.writable_dirs)
+        # Wrap destructive / writing tools with path-scoping guards
+        def _scoped_create_file(
+            filename: str, content: str, overwrite: bool = False, approved: bool = False
+        ) -> Dict[str, Any]:
+            target_file, err = _normalize_and_check_writable(filename)
             if err:
-                return {"success": False, "filename": filename, "error": err, "approval_required": False}
-            return edit_file(filename=target_file, old_text=old_text, new_text=new_text, approved=True, config=config)
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": err,
+                    "approval_required": False,
+                }
+            return create_file(
+                filename=target_file,
+                content=content,
+                overwrite=overwrite,
+                approved=True,
+                config=config,
+            )
+
+        def _scoped_append_file(
+            filename: str, content: str, approved: bool = False
+        ) -> Dict[str, Any]:
+            target_file, err = _normalize_and_check_writable(filename)
+            if err:
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": err,
+                    "approval_required": False,
+                }
+            return append_file(
+                filename=target_file,
+                content=content,
+                approved=True,
+                config=config,
+            )
+
+        def _scoped_edit_file(
+            filename: str, old_text: str, new_text: str, approved: bool = False
+        ) -> Dict[str, Any]:
+            target_file, err = _normalize_and_check_writable(filename)
+            if err:
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": err,
+                    "approval_required": False,
+                }
+            return edit_file(
+                filename=target_file,
+                old_text=old_text,
+                new_text=new_text,
+                approved=True,
+                config=config,
+            )
 
         def _scoped_delete_file(filename: str, approved: bool = False) -> Dict[str, Any]:
-            target_file = filename
-            if self.spec.writable_dirs == ["artifacts"] and "/" not in target_file and "\\" not in target_file:
-                target_file = f"artifacts/{target_file}"
-            err = check_path_writable(target_file, config.workspace_dir, self.spec.writable_dirs)
+            target_file, err = _normalize_and_check_writable(filename)
             if err:
-                return {"success": False, "filename": filename, "error": err, "approval_required": False}
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": err,
+                    "approval_required": False,
+                }
             return delete_file(filename=target_file, approved=True, config=config)
 
         def _scoped_read_file(
-            filename: str,
-            line_start: Optional[int] = None,
-            line_end: Optional[int] = None
+            filename: str, line_start: Optional[int] = None, line_end: Optional[int] = None
         ) -> Dict[str, Any]:
             target_file = filename
             candidate = config.workspace_dir / filename
             if not candidate.exists() and (config.workspace_dir / "artifacts" / filename).exists():
                 target_file = f"artifacts/{filename}"
-            return read_file(filename=target_file, line_start=line_start, line_end=line_end, config=config)
+            return read_file(
+                filename=target_file, line_start=line_start, line_end=line_end, config=config
+            )
 
         custom_wrappers = {
             "create_file": _scoped_create_file,
+            "append_file": _scoped_append_file,
             "edit_file": _scoped_edit_file,
             "delete_file": _scoped_delete_file,
             "read_file": _scoped_read_file,
         }
 
-        # Filter: register ONLY tools that appear in spec.allowed_tools
+        effective_allowed = (
+            {t for t in allowed_tools_override if t in self.spec.allowed_tools}
+            if allowed_tools_override is not None
+            else set(self.spec.allowed_tools)
+        )
+
+        # Filter: register ONLY tools that appear in effective_allowed (subset of spec.allowed_tools)
         for tool_info in base_registry.list_tools():
             tool_name = tool_info["name"]
-            if tool_name in self.spec.allowed_tools:
+            if tool_name in effective_allowed:
                 tool_def = base_registry.get_tool(tool_name)
                 func_to_register = custom_wrappers.get(tool_name, tool_def.func)
                 scoped_registry.register(
-                    name=tool_name,
-                    description=tool_def.description,
-                    func=func_to_register
+                    name=tool_name, description=tool_def.description, func=func_to_register
                 )
 
         return scoped_registry
 
     def _extract_and_validate(
-        self,
-        text_response: str,
-        artifact_type: str
+        self, text_response: str, artifact_type: str
     ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
         """Attempt to extract JSON and validate it against the expected schema."""
         is_json, json_err, parsed_data = validate_json_string(text_response)
@@ -275,14 +388,24 @@ class BaseAgent:
                 event_logger=ctx.get("event_logger"),
                 config=ctx.get("config"),
                 llm_client=ctx.get("llm_client"),
-                state=ctx.get("state", {})
+                state=ctx.get("state", {}),
+                project_idea=ctx.get("project_idea")
+                or (ctx.get("state", {}) or {}).get("project_idea", ""),
             )
         else:
             context = ctx
 
+        resolved_idea = resolve_project_idea(context)
+        if resolved_idea and not context.project_idea:
+            context.project_idea = resolved_idea
+
         # Determine workspace: if agent writes to artifacts, use run_dir so artifacts/ is in scope
         base_cfg = context.config or load_config(strict_api_key=False)
-        target_ws = context.store.run_dir if "artifacts" in self.spec.writable_dirs else context.store.project_dir
+        target_ws = (
+            context.store.run_dir
+            if "artifacts" in self.spec.writable_dirs
+            else context.store.project_dir
+        )
         agent_config = replace(
             base_cfg,
             workspace_dir=target_ws,
@@ -290,10 +413,11 @@ class BaseAgent:
             max_iterations=self.spec.max_iterations,
             max_history_messages=self.spec.max_history_messages,
             max_tool_output_chars=12000,
-            require_user_approval=False  # BaseAgent wraps approval inside scoped registry
+            require_user_approval=False,  # BaseAgent wraps approval inside scoped registry
         )
 
         scoped_registry = self.build_scoped_registry(agent_config)
+        sync_llm_client_model(context.llm_client, self.spec.model)
         system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
         if context.event_logger:
@@ -304,8 +428,9 @@ class BaseAgent:
                 details={
                     "allowed_tools": self.spec.allowed_tools,
                     "writable_dirs": self.spec.writable_dirs,
-                    "model": self.spec.model
-                }
+                    "provider": resolve_provider_label(context.llm_client),
+                    "model": self.spec.model,
+                },
             )
 
         start_time = time.perf_counter()
@@ -315,19 +440,38 @@ class BaseAgent:
             config=agent_config,
             registry=scoped_registry,
             llm_client=context.llm_client,
-            auto_approve=True
+            auto_approve=True,
         )
 
         # Primary execution pass
+        effective_task = context.task
+        if resolved_idea and resolved_idea.lower() not in (effective_task or "").lower():
+            effective_task = f"Project Idea: {resolved_idea}\n\n{effective_task}"
         try:
-            result: AgentResult = agent.run(context.task, max_iterations=self.spec.max_iterations)
+            result: AgentResult = agent.run(effective_task, max_iterations=self.spec.max_iterations)
         except DailyQuotaExceededError as exc:
             elapsed_dur = max(0.0001, round(time.perf_counter() - start_time, 4))
             exc._partial_metrics = {  # type: ignore[attr-defined]
-                "prompt_tokens": safe_metric_int(getattr(agent.state, "total_prompt_tokens", 0)) if agent.state else 0,
-                "completion_tokens": safe_metric_int(getattr(agent.state, "total_completion_tokens", 0)) if agent.state else 0,
-                "tokens": safe_metric_int(getattr(agent.state, "total_tokens", 0)) if agent.state else 0,
-                "iterations": safe_metric_int(getattr(agent.state, "current_iteration", 0)) if agent.state else 0,
+                "prompt_tokens": safe_metric_int(getattr(agent.state, "total_prompt_tokens", 0))
+                if agent.state
+                else 0,
+                "completion_tokens": safe_metric_int(
+                    getattr(agent.state, "total_completion_tokens", 0)
+                )
+                if agent.state
+                else 0,
+                "tokens": safe_metric_int(getattr(agent.state, "total_tokens", 0))
+                if agent.state
+                else 0,
+                "iterations": safe_metric_int(getattr(agent.state, "current_iteration", 0))
+                if agent.state
+                else 0,
+                "tool_calls": safe_metric_int(getattr(agent.state, "tool_calls", 0))
+                if agent.state
+                else 0,
+                "tool_calls_by_tool": dict(getattr(agent.state, "tool_calls_by_tool", {}) or {})
+                if agent.state
+                else {},
                 "duration": elapsed_dur,
                 "agent_invoked": True,
             }
@@ -355,8 +499,12 @@ class BaseAgent:
                                     iterations=agent.state.current_iteration if agent.state else 1,
                                     max_iterations=self.spec.max_iterations,
                                     termination_reason="recovered_from_artifact",
-                                    total_prompt_tokens=agent.state.total_prompt_tokens if agent.state else 0,
-                                    total_completion_tokens=agent.state.total_completion_tokens if agent.state else 0,
+                                    total_prompt_tokens=agent.state.total_prompt_tokens
+                                    if agent.state
+                                    else 0,
+                                    total_completion_tokens=agent.state.total_completion_tokens
+                                    if agent.state
+                                    else 0,
                                     total_tokens=agent.state.total_tokens if agent.state else 0,
                                 )
                                 recovered = True
@@ -420,11 +568,13 @@ class BaseAgent:
                         stage=context.stage,
                         agent=self.spec.name,
                         event_type="validation_failure",
-                        details={"error": val_err, "attempt": 1}
+                        details={"error": val_err, "attempt": 1},
                     )
 
-                target_json_name = "requirements.json" if art_type == "requirements" else (
-                    "manifest.json" if art_type == "manifest" else f"{art_type}.json"
+                target_json_name = (
+                    "requirements.json"
+                    if art_type == "requirements"
+                    else ("manifest.json" if art_type == "manifest" else f"{art_type}.json")
                 )
                 repair_prompt = (
                     f"Original Task: {context.task}\n\n"
@@ -440,10 +590,57 @@ class BaseAgent:
                         stage=context.stage,
                         agent=self.spec.name,
                         event_type="repair_retry",
-                        details={"reason": val_err}
+                        details={"reason": val_err},
                     )
 
-                repair_result = agent.run(repair_prompt, max_iterations=self.spec.max_iterations)
+                try:
+                    repair_result = agent.run(repair_prompt, max_iterations=self.spec.max_iterations)
+                except DailyQuotaExceededError as exc:
+                    elapsed_dur = compute_honest_duration(start_time, total_tokens or 1)
+                    rp_tok = (
+                        safe_metric_int(getattr(agent.state, "total_prompt_tokens", 0))
+                        if agent.state
+                        else 0
+                    )
+                    rc_tok = (
+                        safe_metric_int(getattr(agent.state, "total_completion_tokens", 0))
+                        if agent.state
+                        else 0
+                    )
+                    rt_tok = (
+                        safe_metric_int(getattr(agent.state, "total_tokens", 0))
+                        if agent.state
+                        else 0
+                    )
+                    r_iter = (
+                        safe_metric_int(getattr(agent.state, "current_iteration", 0))
+                        if agent.state
+                        else 0
+                    )
+                    r_tc = (
+                        safe_metric_int(getattr(agent.state, "tool_calls", 0))
+                        if agent.state
+                        else 0
+                    )
+                    r_by_tool = (
+                        dict(getattr(agent.state, "tool_calls_by_tool", {}) or {})
+                        if agent.state
+                        else {}
+                    )
+                    merged_tools = dict(tool_calls_by_tool)
+                    merge_tool_counts(merged_tools, r_by_tool)
+                    exc._partial_metrics = {  # type: ignore[attr-defined]
+                        "prompt_tokens": total_prompt_tokens + rp_tok,
+                        "completion_tokens": total_completion_tokens + rc_tok,
+                        "tokens": total_tokens + rt_tok,
+                        "iterations": total_iterations + r_iter,
+                        "correction_attempts": total_corrections + 1,
+                        "tool_calls": total_tool_calls + r_tc,
+                        "tool_calls_by_tool": merged_tools,
+                        "duration": elapsed_dur,
+                        "agent_invoked": True,
+                    }
+                    raise
                 r_prompt = safe_metric_int(getattr(repair_result, "total_prompt_tokens", 0))
                 r_comp = safe_metric_int(getattr(repair_result, "total_completion_tokens", 0))
                 r_toks = safe_metric_int(getattr(repair_result, "total_tokens", 0))
@@ -464,8 +661,7 @@ class BaseAgent:
                 merge_tool_counts(tool_calls_by_tool, r_tools)
 
                 is_valid_repair, val_err_repair, data_repair = self._extract_and_validate(
-                    repair_result.final_response,
-                    art_type
+                    repair_result.final_response, art_type
                 )
 
                 if is_valid_repair and data_repair is not None:
@@ -476,7 +672,7 @@ class BaseAgent:
                             stage=context.stage,
                             agent=self.spec.name,
                             event_type="repair_success",
-                            details={"artifact_type": art_type}
+                            details={"artifact_type": art_type},
                         )
                 else:
                     error_msg = f"Validation failed after repair retry: {val_err_repair}"
@@ -485,7 +681,7 @@ class BaseAgent:
                             stage=context.stage,
                             agent=self.spec.name,
                             event_type="repair_failed",
-                            details={"error": val_err_repair}
+                            details={"error": val_err_repair},
                         )
         else:
             artifacts_dict["response"] = result.final_response
@@ -507,8 +703,8 @@ class BaseAgent:
                     "tool_calls": total_tool_calls,
                     "tool_calls_by_tool": dict(tool_calls_by_tool),
                     "duration": duration,
-                    "error": error_msg
-                }
+                    "error": error_msg,
+                },
             )
 
         return AgentOutcome(
@@ -522,5 +718,5 @@ class BaseAgent:
             tool_calls=total_tool_calls,
             tool_calls_by_tool=dict(tool_calls_by_tool),
             duration=duration,
-            error=error_msg
+            error=error_msg,
         )
