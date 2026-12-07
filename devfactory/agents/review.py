@@ -27,12 +27,20 @@ from devfactory.agents.base import (
     DevFactoryCodeMateAgent,
     collect_tool_calls_from_history,
     compute_honest_duration,
+    resolve_project_idea,
+    resolve_provider_label,
     safe_metric_int,
+    sync_llm_client_model,
 )
 from devfactory.artifacts.models import AgentOutcome, ReviewFinding, ReviewReport
 from devfactory.artifacts.store import ArtifactStore
 from devfactory.artifacts.validators import validate_json_string
-from devfactory.orchestrator.gates import GateResult, evaluate_gate_g5
+from devfactory.orchestrator.gates import (
+    GateResult,
+    check_tests_vacuity,
+    evaluate_gate_g5,
+    validate_requirements_lines,
+)
 
 
 IGNORED_REVIEW_DIRS = {".venv", "venv", "__pycache__", ".ruff_cache", ".pytest_cache", ".git"}
@@ -88,15 +96,19 @@ def _iter_src_py_files(src_dir: Path) -> list[Path]:
     return files
 
 
-def _load_requirements_for_review(project_dir: Path, artifacts_dir: Path | None = None) -> dict[str, Any] | None:
+def _load_requirements_for_review(
+    project_dir: Path, artifacts_dir: Path | None = None
+) -> dict[str, Any] | None:
     """Resolve requirements.json from explicit artifacts_dir or standard sibling paths."""
     candidates: list[Path] = []
     if artifacts_dir is not None:
         candidates.append(artifacts_dir / "requirements.json")
-    candidates.extend([
-        project_dir.parent / "artifacts" / "requirements.json",
-        project_dir / "requirements.json",
-    ])
+    candidates.extend(
+        [
+            project_dir.parent / "artifacts" / "requirements.json",
+            project_dir / "requirements.json",
+        ]
+    )
     for cand in candidates:
         if cand.exists() and cand.is_file():
             try:
@@ -148,7 +160,8 @@ def _extract_const_str(node: ast.AST) -> str | None:
 def _fstring_static_text(joined: ast.JoinedStr) -> str:
     """Join literal string fragments of an f-string AST node."""
     return " ".join(
-        val.value for val in joined.values
+        val.value
+        for val in joined.values
         if isinstance(val, ast.Constant) and isinstance(val.value, str)
     )
 
@@ -156,9 +169,13 @@ def _fstring_static_text(joined: ast.JoinedStr) -> str:
 def _node_mentions_password(node: ast.AST) -> bool:
     """Return True if identifiers or string constants inside AST mention password."""
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and any(tok in sub.id.lower() for tok in ("password", "passwd", "pwd")):
+        if isinstance(sub, ast.Name) and any(
+            tok in sub.id.lower() for tok in ("password", "passwd", "pwd")
+        ):
             return True
-        if isinstance(sub, ast.Attribute) and any(tok in sub.attr.lower() for tok in ("password", "passwd", "pwd")):
+        if isinstance(sub, ast.Attribute) and any(
+            tok in sub.attr.lower() for tok in ("password", "passwd", "pwd")
+        ):
             return True
         if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
             if any(tok in sub.value.lower() for tok in ("password", "passwd")):
@@ -175,7 +192,10 @@ def _fn_uses_salt_or_kdf(fn_node: Union[ast.FunctionDef, ast.AsyncFunctionDef]) 
             return True
         if isinstance(sub, ast.Call):
             parts = [p.lower() for p in _call_target_parts(sub.func)]
-            if any(k in parts for k in ("pbkdf2_hmac", "scrypt", "bcrypt", "argon2", "hashpw", "checkpw")):
+            if any(
+                k in parts
+                for k in ("pbkdf2_hmac", "scrypt", "bcrypt", "argon2", "hashpw", "checkpw")
+            ):
                 return True
     return False
 
@@ -217,9 +237,13 @@ def _decorator_or_router_has_auth(dec_call: ast.Call) -> bool:
     return False
 
 
-def _fn_signature_has_auth_dependency(fn_node: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> bool:
+def _fn_signature_has_auth_dependency(
+    fn_node: Union[ast.FunctionDef, ast.AsyncFunctionDef],
+) -> bool:
     """Inspect route handler defaults and Annotated[...] parameter annotations for auth Depends."""
-    all_args = list(fn_node.args.posonlyargs) + list(fn_node.args.args) + list(fn_node.args.kwonlyargs)
+    all_args = (
+        list(fn_node.args.posonlyargs) + list(fn_node.args.args) + list(fn_node.args.kwonlyargs)
+    )
     defaults = list(fn_node.args.defaults) + [d for d in fn_node.args.kw_defaults if d is not None]
     for d in defaults:
         if _is_auth_dependency_expr(d):
@@ -303,11 +327,16 @@ def perform_static_code_review(
         for idx, line in enumerate(lines, start=1):
             line_str = line.strip()
             secret_match = re.search(
-                r'^(?:[A-Z_]*SECRET|[A-Z_]*KEY|[A-Z_]*PASSWORD|[A-Z_]*TOKEN|password|api_key)'
+                r"^(?:[A-Z_]*SECRET|[A-Z_]*KEY|[A-Z_]*PASSWORD|[A-Z_]*TOKEN|password|api_key)"
                 r'(?:\s*:\s*[^=]+)?\s*=\s*["\']([a-zA-Z0-9_\-!@#$%^&*]{8,})["\']',
                 line_str,
             )
-            if secret_match and "os.getenv" not in line_str and "dev-" not in line_str.lower() and "placeholder" not in line_str.lower():
+            if (
+                secret_match
+                and "os.getenv" not in line_str
+                and "dev-" not in line_str.lower()
+                and "placeholder" not in line_str.lower()
+            ):
                 _add(
                     "SEC",
                     "critical",
@@ -364,15 +393,28 @@ def perform_static_code_review(
                     for dec in node.decorator_list:
                         if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute):
                             method_attr = dec.func.attr.lower()
-                            if method_attr in {"get", "post", "put", "delete", "patch", "api_route"}:
-                                router_var = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
+                            if method_attr in {
+                                "get",
+                                "post",
+                                "put",
+                                "delete",
+                                "patch",
+                                "api_route",
+                            }:
+                                router_var = (
+                                    dec.func.value.id
+                                    if isinstance(dec.func.value, ast.Name)
+                                    else ""
+                                )
                                 sub_path = _extract_const_str(dec.args[0]) if dec.args else None
                                 if sub_path is None:
                                     for kw in dec.keywords:
                                         if kw.arg == "path":
                                             sub_path = _extract_const_str(kw.value)
                                             break
-                                full_path = (router_prefixes.get(router_var, "") + (sub_path or "")).strip() or "/"
+                                full_path = (
+                                    router_prefixes.get(router_var, "") + (sub_path or "")
+                                ).strip() or "/"
                                 if not _is_public_route_path(full_path):
                                     has_auth = (
                                         router_has_auth.get(router_var, False)
@@ -530,7 +572,9 @@ def perform_static_code_review(
                         elif kw.arg == "default" and default_node is None:
                             default_node = kw.value
                     var_name = _extract_const_str(var_node) if var_node is not None else None
-                    default_val = _extract_const_str(default_node) if default_node is not None else None
+                    default_val = (
+                        _extract_const_str(default_node) if default_node is not None else None
+                    )
                     if (
                         var_name
                         and any(tok in var_name.upper() for tok in SENSITIVE_ENV_TOKENS)
@@ -618,6 +662,39 @@ def perform_static_code_review(
 
         _FileVisitor().visit(tree)
 
+    # 3. Inspect dependencies in requirements.txt (if present)
+    req_txt_path = project_dir / "requirements.txt"
+    if req_txt_path.is_file():
+        _, dep_errors = validate_requirements_lines(
+            req_txt_path.read_text(encoding="utf-8", errors="replace")
+        )
+        for dep_err in dep_errors:
+            sev = "critical" if "disallowed package" in dep_err.lower() else "major"
+            _add(
+                "DEP",
+                sev,
+                "dependencies",
+                f"Dependency issue in requirements.txt: {dep_err}",
+                "requirements.txt",
+                1,
+                "Use safe pinned/named PyPI dependencies and replace disallowed packages.",
+            )
+
+    # 4. Inspect test suite quality when tests/ exists
+    tests_dir = project_dir / "tests"
+    if tests_dir.is_dir():
+        vacuous_tests, _ = check_tests_vacuity(project_dir)
+        for vac in vacuous_tests:
+            _add(
+                "TST",
+                "major",
+                "test_quality",
+                f"Vacuous or assertion-free test '{vac.get('test')}': {vac.get('reason')}",
+                str(vac.get("file", "tests/")),
+                int(vac.get("line", 1) or 1),
+                "Add substantive assertions verifying real behavior and outputs.",
+            )
+
     return findings
 
 
@@ -664,7 +741,9 @@ def _parse_llm_review_findings(raw_text: str) -> tuple[list[ReviewFinding], list
         desc = str(item.get("description") or item.get("message") or "").strip()
         if not desc:
             continue
-        clean_file, parsed_line = _normalize_finding_file_and_line(item.get("file"), item.get("line"))
+        clean_file, parsed_line = _normalize_finding_file_and_line(
+            item.get("file"), item.get("line")
+        )
         if clean_file is None or parsed_line is None:
             # Try extracting file:line citation embedded in description (e.g. src/auth.py:37)
             match = re.search(r"([A-Za-z0-9_./\\-]+\.py):(\d+)", desc)
@@ -722,11 +801,19 @@ def merge_and_deduplicate_findings(
             e_file, e_line = _normalize_finding_file_and_line(existing.file, existing.line)
             if c_file != e_file or c_line != e_line:
                 continue
-            if c_cat == existing.category.strip().lower() and c_file is not None and c_line is not None:
+            if (
+                c_cat == existing.category.strip().lower()
+                and c_file is not None
+                and c_line is not None
+            ):
                 # Same file:line and same severity/category or overlapping keywords
                 e_words = _desc_keywords(existing.description)
                 overlap = len(c_words & e_words)
-                if cand.severity.lower() == existing.severity.lower() or overlap >= 2 or not c_words:
+                if (
+                    cand.severity.lower() == existing.severity.lower()
+                    or overlap >= 2
+                    or not c_words
+                ):
                     return True
             e_words = _desc_keywords(existing.description)
             if c_words and e_words:
@@ -778,13 +865,17 @@ def generate_review_markdown(report: ReviewReport) -> str:
     ]
 
     if not report.findings:
-        lines.append("| - | NONE | - | - | - | Zero review violations detected. Code meets all quality standards. |")
+        lines.append(
+            "| - | NONE | - | - | - | Zero review violations detected. Code meets all quality standards. |"
+        )
     else:
         for f in report.findings:
             f_line = str(f.line) if f.line else "-"
             f_file = f.file or "-"
             f_desc = f.description.replace("|", "/")
-            lines.append(f"| {f.id} | **{f.severity.upper()}** | {f.category} | `{f_file}` | {f_line} | {f_desc} |")
+            lines.append(
+                f"| {f.id} | **{f.severity.upper()}** | {f.category} | `{f_file}` | {f_line} | {f_desc} |"
+            )
 
     lines.extend(["", "## Detailed Recommendations", ""])
 
@@ -834,9 +925,15 @@ class ReviewerAgent(BaseAgent):
                 config=ctx.get("config"),
                 llm_client=ctx.get("llm_client"),
                 state=ctx.get("state", {}),
+                project_idea=ctx.get("project_idea")
+                or (ctx.get("state", {}) or {}).get("project_idea", ""),
             )
         else:
             context = ctx
+
+        project_idea = resolve_project_idea(context)
+        if project_idea and not context.project_idea:
+            context.project_idea = project_idea
 
         start_time = time.perf_counter()
         project_dir = context.store.project_dir
@@ -847,7 +944,11 @@ class ReviewerAgent(BaseAgent):
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="review_start",
-                details={"project_dir": str(project_dir)},
+                details={
+                    "provider": resolve_provider_label(context.llm_client),
+                    "model": self.spec.model,
+                    "project_dir": str(project_dir),
+                },
             )
 
         # 1. Deterministic static code analysis
@@ -877,24 +978,60 @@ class ReviewerAgent(BaseAgent):
                 require_user_approval=False,
             )
             scoped_registry = self.build_scoped_registry(agent_config)
+            sync_llm_client_model(context.llm_client, self.spec.model)
             system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
             src_files = [
                 str(p.relative_to(project_dir)).replace("\\", "/")
                 for p in _iter_src_py_files(project_dir / "src")
             ]
+            test_files = [
+                str(p.relative_to(project_dir)).replace("\\", "/")
+                for p in _iter_src_py_files(project_dir / "tests")
+            ]
+            req_txt_file = project_dir / "requirements.txt"
+            deps_summary = (
+                req_txt_file.read_text(encoding="utf-8", errors="replace").strip()
+                if req_txt_file.is_file()
+                else ""
+            )
             req_summary = ""
             req_data = _load_requirements_for_review(project_dir, artifacts_dir=artifacts_dir)
             if req_data:
+                req_items = list(req_data.get("requirements", []) or [])
+                req_ids_line = "; ".join(
+                    f"{r.get('id', '')}: {r.get('title', '')}"
+                    for r in req_items[:8]
+                    if isinstance(r, dict)
+                )
                 req_summary = f"\nRequirements Summary: {req_data.get('summary', '')}"
+                if req_ids_line:
+                    req_summary += f"\nRequirements Coverage Targets: {req_ids_line}"
 
+            manifest_summary = ""
+            man_path = artifacts_dir / "manifest.json"
+            if man_path.exists():
+                try:
+                    mdata = json.loads(man_path.read_text(encoding="utf-8"))
+                    if isinstance(mdata, dict):
+                        manifest_summary = (
+                            f"\nDesign Manifest Modules: {mdata.get('modules', [])}"
+                            f"\nDesign Manifest Files: {mdata.get('files', [])}"
+                        )
+                except Exception:
+                    manifest_summary = ""
+
+            deps_block = f"\nDependencies (requirements.txt):\n{deps_summary}" if deps_summary else ""
+            tests_block = f"\nTest Files: {test_files}" if test_files else ""
+            idea_header = f"Project Idea: {project_idea}\n" if project_idea else ""
             review_task = (
-                f"Perform a read-only security, correctness, and maintainability review of src/ files: {src_files}."
-                f"{req_summary}\n\n"
+                f"{idea_header}"
+                f"Perform a read-only correctness, security, maintainability, dependency, test-quality, and requirements-coverage review of src/ files: {src_files}."
+                f"{tests_block}{deps_block}{req_summary}{manifest_summary}\n\n"
                 f"Instructions:\n"
-                f"1. Use ONLY read-only tools ('list_files', 'read_file', 'search_files') to inspect source files.\n"
+                f"1. Use ONLY read-only tools ('list_files', 'read_file', 'search_files') to inspect source files and tests.\n"
                 f"2. Identify hardcoded secrets/env fallbacks, SQL f-strings, weak password hashing, missing route auth, "
-                f"Depends(lambda ...), datetime.utcnow, bare except, and correctness bugs.\n"
+                f"Depends(lambda ...), datetime.utcnow, bare except, correctness bugs, weak dependencies, and unimplemented requirements.\n"
                 f"3. Every finding MUST cite a valid repository-relative 'file' and 1-based integer 'line' (file:line).\n"
                 f"4. Return valid JSON matching ReviewReport (`verdict`, `summary`, `findings`)."
             )
@@ -927,7 +1064,9 @@ class ReviewerAgent(BaseAgent):
             total_tool_calls = tc
             tool_calls_by_tool = dict(tools)
 
-            llm_findings, dropped_uncited = _parse_llm_review_findings(getattr(res, "final_response", "") or "")
+            llm_findings, dropped_uncited = _parse_llm_review_findings(
+                getattr(res, "final_response", "") or ""
+            )
 
         # 3. Include any caller-injected simulated/extra findings and merge + deduplicate
         extra_list: list[ReviewFinding] = []

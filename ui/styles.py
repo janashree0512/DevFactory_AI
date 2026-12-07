@@ -139,4 +139,5 @@ CUSTOM_CSS = """
 def apply_custom_styles():
     """Inject custom styles into the Streamlit app."""
     import streamlit as st
+
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)

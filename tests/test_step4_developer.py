@@ -37,14 +37,14 @@ def run_env(tmp_path):
         workspace_dir=store.project_dir,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=15
+        max_history_messages=15,
     )
     return {
         "run_id": run_id,
         "store": store,
         "event_logger": event_logger,
         "config": cfg,
-        "tmp_path": tmp_path
+        "tmp_path": tmp_path,
     }
 
 
@@ -58,10 +58,8 @@ class TestDeveloperAgent:
             "files": ["src/models.py", "src/db.py", "src/main.py"],
             "endpoints": [],
             "data_models": ["Item(id: int, name: str)"],
-            "requirement_map": {
-                "R-001": ["src/models.py", "src/db.py", "src/main.py"]
-            },
-            "architecture_notes": "Layered microservice architecture"
+            "requirement_map": {"R-001": ["src/models.py", "src/db.py", "src/main.py"]},
+            "architecture_notes": "Layered microservice architecture",
         }
         store.save_json("manifest", manifest)
         store.save_markdown("design", "# Technical Design\nUse SQLite.")
@@ -74,7 +72,7 @@ class TestDeveloperAgent:
         file_codes = {
             "src/models.py": "from dataclasses import dataclass\n\n@dataclass\nclass Item:\n    id: int\n    name: str\n",
             "src/db.py": "from src.models import Item\n\ndef get_items():\n    return [Item(id=1, name='test')]\n",
-            "src/main.py": "from src.db import get_items\n\ndef run():\n    return get_items()\n"
+            "src/main.py": "from src.db import get_items\n\ndef run():\n    return get_items()\n",
         }
 
         # Track which files have been written to avoid duplicate tool calls.
@@ -99,12 +97,12 @@ class TestDeveloperAgent:
                         ToolCallRequest(
                             id=f"call_{Path(target).stem}",
                             tool_name="create_file",
-                            arguments={"filename": target, "content": code}
+                            arguments={"filename": target, "content": code},
                         )
                     ],
                     prompt_tokens=200,
                     completion_tokens=50,
-                    total_tokens=250
+                    total_tokens=250,
                 )
             # No more work to do for this file — signal completion.
             return LLMResponse(
@@ -112,7 +110,7 @@ class TestDeveloperAgent:
                 tool_calls=[],
                 prompt_tokens=100,
                 completion_tokens=20,
-                total_tokens=120
+                total_tokens=120,
             )
 
         mock_llm.chat.side_effect = mock_chat
@@ -124,7 +122,7 @@ class TestDeveloperAgent:
             stage="coding",
             event_logger=run_env["event_logger"],
             config=run_env["config"],
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
 
         outcome = agent.run(ctx)
@@ -146,7 +144,7 @@ class TestDeveloperAgent:
             "endpoints": [],
             "data_models": [],
             "requirement_map": {"R-001": ["src/broken.py"]},
-            "architecture_notes": "Self healing test"
+            "architecture_notes": "Self healing test",
         }
         store.save_json("manifest", manifest)
 
@@ -170,12 +168,12 @@ class TestDeveloperAgent:
                         ToolCallRequest(
                             id="call_bad",
                             tool_name="create_file",
-                            arguments={"filename": "src/broken.py", "content": bad_code}
+                            arguments={"filename": "src/broken.py", "content": bad_code},
                         )
                     ],
                     prompt_tokens=100,
                     completion_tokens=30,
-                    total_tokens=130
+                    total_tokens=130,
                 )
             elif "Verification failed" in last_content:
                 # Repair turn: provide fixed syntax
@@ -186,19 +184,23 @@ class TestDeveloperAgent:
                         ToolCallRequest(
                             id="call_fixed",
                             tool_name="create_file",
-                            arguments={"filename": "src/broken.py", "content": fixed_code, "overwrite": True}
+                            arguments={
+                                "filename": "src/broken.py",
+                                "content": fixed_code,
+                                "overwrite": True,
+                            },
                         )
                     ],
                     prompt_tokens=150,
                     completion_tokens=40,
-                    total_tokens=190
+                    total_tokens=190,
                 )
             return LLMResponse(
                 content="Finished.",
                 tool_calls=[],
                 prompt_tokens=50,
                 completion_tokens=10,
-                total_tokens=60
+                total_tokens=60,
             )
 
         mock_llm.chat.side_effect = mock_chat
@@ -210,7 +212,7 @@ class TestDeveloperAgent:
             stage="coding",
             event_logger=run_env["event_logger"],
             config=run_env["config"],
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
 
         outcome = agent.run(ctx)
@@ -228,27 +230,21 @@ class TestDeveloperAgent:
 
         # 1. Attempt writing to tests/ should be blocked
         res_test = scoped_registry.dispatch(
-            "create_file",
-            filename="tests/test_unauthorized.py",
-            content="# fail"
+            "create_file", filename="tests/test_unauthorized.py", content="# fail"
         )
         assert res_test["success"] is False
         assert "Allowed write directories: ['src']" in res_test["error"]
 
         # 2. Attempt writing to root should be blocked
         res_root = scoped_registry.dispatch(
-            "create_file",
-            filename="unauthorized.py",
-            content="# fail"
+            "create_file", filename="unauthorized.py", content="# fail"
         )
         assert res_root["success"] is False
         assert "Allowed write directories: ['src']" in res_root["error"]
 
         # 3. Writing to src/ should succeed
         res_src = scoped_registry.dispatch(
-            "create_file",
-            filename="src/valid_module.py",
-            content="x = 1"
+            "create_file", filename="src/valid_module.py", content="x = 1"
         )
         assert res_src["success"] is True
         assert (store.project_dir / "src" / "valid_module.py").exists()

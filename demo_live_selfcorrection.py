@@ -103,7 +103,9 @@ def main():
                 print(f"    stderr: {exec_info['stderr'].strip()[:200]}")
             if exec_info.get("diagnostics"):
                 diag = exec_info["diagnostics"]
-                print(f"    Diagnostics: Category={diag.get('category')}, Type={diag.get('exception_name')}")
+                print(
+                    f"    Diagnostics: Category={diag.get('category')}, Type={diag.get('exception_name')}"
+                )
 
     print("\n" + "-" * 70)
     print("FINAL AGENT RESPONSE:")

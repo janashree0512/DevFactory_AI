@@ -33,11 +33,7 @@ def main():
     store = ArtifactStore(run_id=run_id)
     event_logger = EventLogger(run_id=run_id)
 
-    cfg = replace(
-        base_cfg,
-        workspace_dir=store.project_dir,
-        require_user_approval=False
-    )
+    cfg = replace(base_cfg, workspace_dir=store.project_dir, require_user_approval=False)
 
     ctx = AgentContext(
         run_id=run_id,
@@ -45,7 +41,7 @@ def main():
         store=store,
         stage="review",
         event_logger=event_logger,
-        config=cfg
+        config=cfg,
     )
 
     # 1. Execute Reviewer Agent

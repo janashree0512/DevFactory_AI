@@ -171,10 +171,117 @@ class TestModelNameConsistency:
                 content = py_file.read_text(encoding="utf-8")
                 for idx, line in enumerate(content.splitlines(), 1):
                     stripped = line.strip()
-                    if stripped.startswith("#") or stripped.startswith('"""') or stripped.startswith("'''"):
+                    if (
+                        stripped.startswith("#")
+                        or stripped.startswith('"""')
+                        or stripped.startswith("'''")
+                    ):
                         continue
                     for forbidden in forbidden_substrings:
                         if f'"{forbidden}"' in line or f"'{forbidden}'" in line:
                             hardcoded_violations.append(f"{py_file.name}:{idx} -> {line.strip()}")
 
-        assert not hardcoded_violations, "Found hardcoded model names in source files:\n" + "\n".join(hardcoded_violations)
+        assert not hardcoded_violations, (
+            "Found hardcoded model names in source files:\n" + "\n".join(hardcoded_violations)
+        )
+
+
+class TestCLIGroqConfiguration:
+    """Verify CLI loads MODEL_NAME before model selection, validates keys safely, and uses GroqClient."""
+
+    def test_cli_uses_model_name_when_no_override_and_selects_groq_client(
+        self, monkeypatch, tmp_path
+    ):
+        from unittest.mock import MagicMock, patch
+        from agent.llm_client import GroqClient
+        from factory import main as factory_cli_main
+
+        monkeypatch.setenv("GROQ_API_KEY", "gsk_mock_cli_secret_value_12345")
+        monkeypatch.setenv("MODEL_NAME", "openai/gpt-oss-120b")
+        monkeypatch.setenv("GROQ_MODEL", "stale-unrelated-model")
+
+        captured = {}
+
+        def _fake_pipeline(config, store=None, app_config=None, llm_client=None, **_kwargs):
+            captured["config"] = config
+            captured["app_config"] = app_config
+            captured["llm_client"] = llm_client
+            p = MagicMock()
+            st = MagicMock(
+                status="completed",
+                total_tokens=0,
+                total_duration=0.0,
+                total_iterations=0,
+                stop_reason=None,
+            )
+            p.run.return_value = st
+            return p
+
+        with (
+            patch("factory.FactoryPipeline", side_effect=_fake_pipeline),
+            patch.object(GroqClient, "fetch_rate_limit_headers", return_value={}),
+        ):
+            rc = factory_cli_main(["run", "Build a CLI", "--base-dir", str(tmp_path)])
+
+        assert rc == 0
+        assert captured["config"].model_name == "openai/gpt-oss-120b"
+        assert captured["app_config"].model_name == "openai/gpt-oss-120b"
+        assert isinstance(captured["llm_client"], GroqClient)
+
+        # Now change MODEL_NAME to another supported model and confirm CLI honors it via load_config()
+        monkeypatch.setenv("MODEL_NAME", "qwen/qwen3.8-27b")
+        with (
+            patch("factory.FactoryPipeline", side_effect=_fake_pipeline),
+            patch.object(GroqClient, "fetch_rate_limit_headers", return_value={}),
+        ):
+            rc2 = factory_cli_main(["run", "Build another CLI", "--base-dir", str(tmp_path)])
+
+        assert rc2 == 0
+        assert captured["config"].model_name == "qwen/qwen3.8-27b"
+        assert captured["llm_client"].model_name == "qwen/qwen3.8-27b"
+
+        # Explicit --model flag still overrides MODEL_NAME
+        with (
+            patch("factory.FactoryPipeline", side_effect=_fake_pipeline),
+            patch.object(GroqClient, "fetch_rate_limit_headers", return_value={}),
+        ):
+            rc3 = factory_cli_main(
+                [
+                    "run",
+                    "Build third CLI",
+                    "--model",
+                    "openai/gpt-oss-20b",
+                    "--base-dir",
+                    str(tmp_path),
+                ]
+            )
+
+        assert rc3 == 0
+        assert captured["config"].model_name == "openai/gpt-oss-20b"
+        assert captured["llm_client"].model_name == "openai/gpt-oss-20b"
+
+    def test_cli_invalid_or_placeholder_key_errors_without_exposing_key(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        from config import PLACEHOLDER_KEY
+        from factory import handle_run_command
+
+        bad_secret = "sk_bad_secret_token_9876543210"
+        monkeypatch.setenv("GROQ_API_KEY", bad_secret)
+        monkeypatch.setenv("MODEL_NAME", "openai/gpt-oss-120b")
+
+        rc = handle_run_command(idea="Demo idea", base_dir=str(tmp_path))
+        out = capsys.readouterr()
+        assert rc == 1
+        assert "Configuration error:" in out.err
+        assert "Key should start with gsk_" in out.err
+        assert bad_secret not in out.out
+        assert bad_secret not in out.err
+        assert not any(tmp_path.iterdir())
+
+        monkeypatch.setenv("GROQ_API_KEY", PLACEHOLDER_KEY)
+        rc2 = handle_run_command(idea="Demo idea", base_dir=str(tmp_path))
+        out2 = capsys.readouterr()
+        assert rc2 == 1
+        assert "GROQ_API_KEY is empty or still the placeholder" in out2.err
+        assert PLACEHOLDER_KEY not in out2.err

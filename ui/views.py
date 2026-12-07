@@ -77,48 +77,54 @@ def render_welcome_screen(on_example_selected) -> None:
 
 
 def render_metrics(
-    iterations: int,
-    max_iterations: int,
-    correction_attempts: int,
-    total_tokens: int
+    iterations: int, max_iterations: int, correction_attempts: int, total_tokens: int
 ) -> None:
     """Render horizontal telemetry metric pills."""
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.markdown(f"""
+        st.markdown(
+            f"""
         <div class="metric-pill">
             <div class="metric-pill-label">ReAct Iterations</div>
             <div class="metric-pill-val">{iterations} / {max_iterations}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """,
+            unsafe_allow_html=True,
+        )
     with c2:
-        st.markdown(f"""
+        st.markdown(
+            f"""
         <div class="metric-pill">
             <div class="metric-pill-label">Correction Attempts</div>
             <div class="metric-pill-val">{correction_attempts}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """,
+            unsafe_allow_html=True,
+        )
     with c3:
-        st.markdown(f"""
+        st.markdown(
+            f"""
         <div class="metric-pill">
             <div class="metric-pill-label">Total Tokens</div>
             <div class="metric-pill-val">{total_tokens}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """,
+            unsafe_allow_html=True,
+        )
     with c4:
-        st.markdown("""
+        st.markdown(
+            """
         <div class="metric-pill">
             <div class="metric-pill-label">Environment</div>
             <div class="metric-pill-val">RESTRICTED LOCAL</div>
         </div>
-        """, unsafe_allow_html=True)
+        """,
+            unsafe_allow_html=True,
+        )
 
 
 def render_terminal_output(
-    stdout: str,
-    stderr: str,
-    exit_code: int | None,
-    timed_out: bool = False
+    stdout: str, stderr: str, exit_code: int | None, timed_out: bool = False
 ) -> None:
     """Render a styled terminal box displaying raw subprocess output."""
     status_str = f"EXIT: {exit_code}" if exit_code is not None else "STATUS: PENDING"
@@ -136,7 +142,8 @@ def render_terminal_output(
     if not body.strip():
         body = "[No stream output generated]"
 
-    st.markdown(f"""
+    st.markdown(
+        f"""
     <div class="terminal-box">
         <div class="terminal-header">
             <span>Terminal Output</span>
@@ -144,7 +151,9 @@ def render_terminal_output(
         </div>
         <div>{body}</div>
     </div>
-    """, unsafe_allow_html=True)
+    """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_diagnostics(diagnostics: dict[str, Any]) -> None:
@@ -156,7 +165,8 @@ def render_diagnostics(diagnostics: dict[str, Any]) -> None:
     msg = diagnostics.get("exception_message", "")
     sug = diagnostics.get("actionable_suggestion", "")
 
-    st.markdown(f"""
+    st.markdown(
+        f"""
     <div class="diag-card">
         <div class="diag-title">[{cat}] {name}{loc}</div>
         <div class="diag-body">
@@ -164,7 +174,9 @@ def render_diagnostics(diagnostics: dict[str, Any]) -> None:
             <strong>Actionable Guidance:</strong> {sug}
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_tool_timeline(action_history: list[Any]) -> None:
@@ -175,14 +187,17 @@ def render_tool_timeline(action_history: list[Any]) -> None:
 
     for idx, action in enumerate(action_history, 1):
         status_color = "🟢" if action.success else "🔴"
-        with st.expander(f"{status_color} Iteration {action.iteration}: Tool `{action.tool_name}`", expanded=False):
+        with st.expander(
+            f"{status_color} Iteration {action.iteration}: Tool `{action.tool_name}`",
+            expanded=False,
+        ):
             st.markdown(f"**Arguments:** `{action.arguments}`")
             if action.tool_name == "execute_python":
                 render_terminal_output(
                     stdout=action.result.get("stdout", ""),
                     stderr=action.result.get("stderr", ""),
                     exit_code=action.result.get("exit_code"),
-                    timed_out=action.result.get("timed_out", False)
+                    timed_out=action.result.get("timed_out", False),
                 )
                 if action.result.get("diagnostics"):
                     render_diagnostics(action.result["diagnostics"])

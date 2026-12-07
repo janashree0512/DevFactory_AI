@@ -9,7 +9,6 @@ Unit tests for DevFactory AI Step 10 Benchmark Evaluation Harness:
 4. Result persistence in eval_results.json.
 """
 
-
 from benchmarks.evaluate import (
     IDEAS_FILE,
     BenchmarkRunResult,
@@ -57,7 +56,7 @@ class TestBenchmarkDataModels:
             debug_cycles=1,
             tokens=15000,
             wall_time=12.4,
-            error_summary=None
+            error_summary=None,
         )
 
         data = result.to_dict()
@@ -164,7 +163,7 @@ class TestEvaluationMarkdownGeneration:
                 debug_cycles=4,
                 tokens=35000,
                 wall_time=45.0,
-                error_summary="Hit maximum iterations before writing complete router and tests"
+                error_summary="Hit maximum iterations before writing complete router and tests",
             ),
             BenchmarkRunResult(
                 idea_id="idea_library_api",

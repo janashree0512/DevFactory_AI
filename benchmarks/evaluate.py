@@ -52,6 +52,7 @@ EVALUATION_MD_FILE = DOCS_DIR / "EVALUATION.md"
 @dataclass
 class BenchmarkRunResult:
     """Telemetry and quality metrics for a single benchmark evaluation run."""
+
     idea_id: str
     idea_name: str
     complexity: str
@@ -103,9 +104,7 @@ def save_results(results: List[BenchmarkRunResult]) -> None:
 
 
 def evaluate_codemate_agent(
-    idea: Dict[str, Any],
-    base_config: Config,
-    max_iterations: int = 12
+    idea: Dict[str, Any], base_config: Config, max_iterations: int = 12
 ) -> BenchmarkRunResult:
     """
     Evaluate System A: Single ReAct CodeMateAgent from Project 1.
@@ -120,12 +119,13 @@ def evaluate_codemate_agent(
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
     from dataclasses import replace
+
     agent_cfg = replace(
         base_config,
         workspace_dir=workspace_dir,
         max_iterations=max_iterations,
         require_user_approval=False,
-        max_tool_output_chars=6000
+        max_tool_output_chars=6000,
     )
 
     prompt = (
@@ -167,10 +167,12 @@ def evaluate_codemate_agent(
         if tests_gen > 0:
             req_pct = round((tests_pass / tests_gen) * 100.0, 1)
 
-        success = (result.success and tests_pass > 0 and t_res.get("failed", 0) == 0)
+        success = result.success and tests_pass > 0 and t_res.get("failed", 0) == 0
         status_str = "completed" if success else "failed"
         if not success:
-            error_summary = result.termination_reason or t_res.get("summary") or "Tests incomplete or failed"
+            error_summary = (
+                result.termination_reason or t_res.get("summary") or "Tests incomplete or failed"
+            )
     except Exception as exc:
         wall_time = round(time.perf_counter() - start_time, 2)
         error_summary = str(exc)
@@ -194,10 +196,7 @@ def evaluate_codemate_agent(
     )
 
 
-def evaluate_factory_pipeline(
-    idea: Dict[str, Any],
-    base_config: Config
-) -> BenchmarkRunResult:
+def evaluate_factory_pipeline(idea: Dict[str, Any], base_config: Config) -> BenchmarkRunResult:
     """
     Evaluate System B: DevFactory Multi-Agent SDLC Assembly Line.
     """
@@ -218,7 +217,7 @@ def evaluate_factory_pipeline(
         resume=True,
         approve_stages=False,
         global_max_tokens=500000,
-        model_name=base_config.model_name
+        model_name=base_config.model_name,
     )
 
     start_time = time.perf_counter()
@@ -258,7 +257,7 @@ def evaluate_factory_pipeline(
     elif tests_gen > 0:
         req_pct = round((tests_pass / tests_gen) * 100.0, 1)
 
-    is_success = (state.status == "completed" and tests_pass > 0 and tests_pass == tests_gen)
+    is_success = state.status == "completed" and tests_pass > 0 and tests_pass == tests_gen
     err_summary = state.stop_reason if not is_success else None
 
     # Use max of recorded metrics duration, state duration, or measured wall time
@@ -290,8 +289,12 @@ def generate_evaluation_markdown(results: List[BenchmarkRunResult]) -> str:
     lines.append("# DevFactory AI vs CodeMate AI — Benchmark Evaluation Report")
     lines.append("")
     lines.append("> **Capstone Project 2 — Experimental Evaluation & Comparative Study**  ")
-    lines.append(f"> **Model**: `openai/gpt-oss-120b` (Groq API) | **Date**: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}  ")
-    lines.append("> **Rules**: Fully autonomous, zero hardcoded/faked metrics, honest failure reporting.")
+    lines.append(
+        f"> **Model**: `openai/gpt-oss-120b` (Groq API) | **Date**: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}  "
+    )
+    lines.append(
+        "> **Rules**: Fully autonomous, zero hardcoded/faked metrics, honest failure reporting."
+    )
     lines.append("")
 
     lines.append("## 1. Executive Summary")
@@ -307,7 +310,9 @@ def generate_evaluation_markdown(results: List[BenchmarkRunResult]) -> str:
     # Results Table
     lines.append("## 2. Benchmark Results Table")
     lines.append("")
-    lines.append("| Idea | Complexity | System | Status | Reqs Covered (%) | Tests (Passed/Total) | Coverage (%) | Debug Cycles | Tokens | Time (s) |")
+    lines.append(
+        "| Idea | Complexity | System | Status | Reqs Covered (%) | Tests (Passed/Total) | Coverage (%) | Debug Cycles | Tokens | Time (s) |"
+    )
     lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
 
     for r in results:
@@ -369,7 +374,9 @@ def generate_evaluation_markdown(results: List[BenchmarkRunResult]) -> str:
             lines.append(f"### ❌ {fl.system} on {fl.idea_name} (`{fl.idea_id}`)")
             lines.append(f"- **Complexity**: `{fl.complexity}`")
             lines.append(f"- **Recorded Status**: `{fl.status}`")
-            lines.append(f"- **Root Cause**: {fl.error_summary or 'Incomplete implementation or tests failed'}")
+            lines.append(
+                f"- **Root Cause**: {fl.error_summary or 'Incomplete implementation or tests failed'}"
+            )
             err = (fl.error_summary or "").lower()
             if "rate limit" in err or "429" in err:
                 diag = (
@@ -412,9 +419,7 @@ def generate_evaluation_markdown(results: List[BenchmarkRunResult]) -> str:
 
 
 def run_benchmarks(
-    resume: bool = True,
-    target_idea_id: Optional[str] = None,
-    only_system: Optional[str] = None
+    resume: bool = True, target_idea_id: Optional[str] = None, only_system: Optional[str] = None
 ) -> List[BenchmarkRunResult]:
     """Execute the full evaluation benchmark suite."""
     ideas = load_ideas()
@@ -451,7 +456,9 @@ def run_benchmarks(
                 res_a = evaluate_codemate_agent(idea, base_config=base_config)
                 results_map[key_a] = res_a
                 save_results(list(results_map.values()))
-                print(f"  [System A] Finished: {'PASSED' if res_a.success else 'FAILED'} in {res_a.wall_time}s ({res_a.tokens} tokens)")
+                print(
+                    f"  [System A] Finished: {'PASSED' if res_a.success else 'FAILED'} in {res_a.wall_time}s ({res_a.tokens} tokens)"
+                )
                 time.sleep(3)  # Cooldown for rate limits
 
         # 2. Run System B: DevFactory FactoryPipeline
@@ -464,7 +471,9 @@ def run_benchmarks(
                 res_b = evaluate_factory_pipeline(idea, base_config=base_config)
                 results_map[key_b] = res_b
                 save_results(list(results_map.values()))
-                print(f"  [System B] Finished: {'PASSED' if res_b.success else 'FAILED'} in {res_b.wall_time}s ({res_b.tokens} tokens)")
+                print(
+                    f"  [System B] Finished: {'PASSED' if res_b.success else 'FAILED'} in {res_b.wall_time}s ({res_b.tokens} tokens)"
+                )
                 time.sleep(3)  # Cooldown for rate limits
 
     final_results = list(results_map.values())
@@ -482,21 +491,39 @@ def run_benchmarks(
 
 def main():
     parser = argparse.ArgumentParser(description="DevFactory AI Benchmark Evaluation Harness")
-    parser.add_argument("--resume", action="store_true", default=True, help="Resume from cached eval_results.json")
-    parser.add_argument("--no-resume", action="store_false", dest="resume", help="Re-run all benchmarks from scratch")
-    parser.add_argument("--idea", default=None, help="Target specific idea ID (e.g. idea_expense_tracker)")
-    parser.add_argument("--system", choices=["A", "B", "codemate", "factory"], default=None, help="Target only System A or System B")
+    parser.add_argument(
+        "--resume", action="store_true", default=True, help="Resume from cached eval_results.json"
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_false",
+        dest="resume",
+        help="Re-run all benchmarks from scratch",
+    )
+    parser.add_argument(
+        "--idea", default=None, help="Target specific idea ID (e.g. idea_expense_tracker)"
+    )
+    parser.add_argument(
+        "--system",
+        choices=["A", "B", "codemate", "factory"],
+        default=None,
+        help="Target only System A or System B",
+    )
 
     args = parser.parse_args()
     results = run_benchmarks(resume=args.resume, target_idea_id=args.idea, only_system=args.system)
 
     print("\n" + "=" * 95)
-    print(f"{'IDEA':<26} {'SYSTEM':<14} {'STATUS':<10} {'REQS%':<8} {'TESTS':<10} {'COV%':<8} {'TOKENS':<10} {'TIME'}")
+    print(
+        f"{'IDEA':<26} {'SYSTEM':<14} {'STATUS':<10} {'REQS%':<8} {'TESTS':<10} {'COV%':<8} {'TOKENS':<10} {'TIME'}"
+    )
     print("-" * 95)
     for r in results:
         status_txt = "PASSED" if r.success else "FAILED"
         tests_txt = f"{r.tests_passed}/{r.tests_generated}"
-        print(f"{r.idea_name:<26} {r.system:<14} {status_txt:<10} {r.requirements_covered_pct:<8.1f} {tests_txt:<10} {r.coverage_pct:<8.1f} {r.tokens:<10} {r.wall_time:.1f}s")
+        print(
+            f"{r.idea_name:<26} {r.system:<14} {status_txt:<10} {r.requirements_covered_pct:<8.1f} {tests_txt:<10} {r.coverage_pct:<8.1f} {r.tokens:<10} {r.wall_time:.1f}s"
+        )
     print("=" * 95)
 
 

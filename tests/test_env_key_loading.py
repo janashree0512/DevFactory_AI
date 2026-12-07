@@ -18,6 +18,17 @@ from config import (
 class TestEnvLoadingAndKeyValidation:
     """Tests for absolute path loading, whitespace/BOM/quote stripping, and error diagnostics."""
 
+    @pytest.fixture(autouse=True)
+    def _isolate_env(self, monkeypatch):
+        """Prevent temp .env loading from leaking GROQ_API_KEY/MODEL_NAME into later tests."""
+        import os
+
+        for key in ("GROQ_API_KEY", "MODEL_NAME"):
+            if key in os.environ:
+                monkeypatch.setenv(key, os.environ[key])
+            else:
+                monkeypatch.delenv(key, raising=False)
+
     def test_mask_key_formatting(self):
         assert mask_key("") == "[NOT SET]"
         assert mask_key(PLACEHOLDER_KEY) == "[NOT SET]"
@@ -54,7 +65,7 @@ class TestEnvLoadingAndKeyValidation:
     def test_sanitization_of_quotes_spaces_carriage_return_bom(self, tmp_path, monkeypatch):
         # Create a .env file with BOM, quotes, trailing spaces, and \r
         env_file = tmp_path / ".env"
-        dirty_content = f'\ufeffGROQ_API_KEY="  gsk_sampletestkey9876  "\r\nMODEL_NAME=\'  {DEFAULT_MODEL}  \'\r\n'
+        dirty_content = f"\ufeffGROQ_API_KEY=\"  gsk_sampletestkey9876  \"\r\nMODEL_NAME='  {DEFAULT_MODEL}  '\r\n"
         env_file.write_text(dirty_content, encoding="utf-8")
 
         cfg = load_config(env_file=env_file, strict_api_key=False)

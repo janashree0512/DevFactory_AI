@@ -64,7 +64,9 @@ class ArtifactStore:
         filename = self._normalize_name(name, ".json")
         target_path = self.artifacts_dir / filename
         if not target_path.exists():
-            raise FileNotFoundError(f"Artifact JSON not found: '{filename}' in {self.artifacts_dir}")
+            raise FileNotFoundError(
+                f"Artifact JSON not found: '{filename}' in {self.artifacts_dir}"
+            )
 
         with open(target_path, encoding="utf-8") as f:
             return json.load(f)
@@ -85,7 +87,9 @@ class ArtifactStore:
         filename = self._normalize_name(name, ".md")
         target_path = self.artifacts_dir / filename
         if not target_path.exists():
-            raise FileNotFoundError(f"Artifact Markdown not found: '{filename}' in {self.artifacts_dir}")
+            raise FileNotFoundError(
+                f"Artifact Markdown not found: '{filename}' in {self.artifacts_dir}"
+            )
         return target_path.read_text(encoding="utf-8")
 
     def save_project_file(self, rel_path: str, content: str) -> Path:

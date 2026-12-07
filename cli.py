@@ -59,6 +59,7 @@ class CLIApprovalAgent(CodeMateAgent):
     Subclass of CodeMateAgent that intercepts tools requiring approval
     and prompts the user interactively in the terminal.
     """
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.approval_callback is None:
@@ -66,7 +67,11 @@ class CLIApprovalAgent(CodeMateAgent):
 
     def _prompt_user_approval(self, tool_name: str, args: Dict[str, Any]) -> bool:
         tool_def = self.registry.get_tool(tool_name)
-        if self.config.require_user_approval and tool_def and "approved" in tool_def.signature.parameters:
+        if (
+            self.config.require_user_approval
+            and tool_def
+            and "approved" in tool_def.signature.parameters
+        ):
             if not self.auto_approve:
                 print("\n[APPROVAL REQUIRED]")
                 print(f"  Tool: {tool_name}")
@@ -107,8 +112,14 @@ def run_cli():
     elif not config.groq_api_key or config.groq_api_key == "your_groq_api_key_here":
         print("\n[CONFIG ERROR] GROQ_API_KEY is empty or still the placeholder in .env\n")
     elif not config.groq_api_key.startswith("gsk_"):
-        masked = f"{config.groq_api_key[:4]}...{config.groq_api_key[-4:]}" if len(config.groq_api_key) > 8 else "[INVALID]"
-        print(f"\n[CONFIG WARNING] Key should start with gsk_ (check for a copy/paste mistake; found {masked})\n")
+        masked = (
+            f"{config.groq_api_key[:4]}...{config.groq_api_key[-4:]}"
+            if len(config.groq_api_key) > 8
+            else "[INVALID]"
+        )
+        print(
+            f"\n[CONFIG WARNING] Key should start with gsk_ (check for a copy/paste mistake; found {masked})\n"
+        )
     else:
         masked = f"{config.groq_api_key[:4]}...{config.groq_api_key[-4:]}"
         print(f"\n[CONFIG OK] GROQ_API_KEY configured ({masked})\n")
@@ -116,9 +127,7 @@ def run_cli():
     registry = create_default_registry(config=config)
     # By default, auto_approve matches require_user_approval
     agent = CLIApprovalAgent(
-        config=config,
-        registry=registry,
-        auto_approve=not config.require_user_approval
+        config=config, registry=registry, auto_approve=not config.require_user_approval
     )
 
     while True:

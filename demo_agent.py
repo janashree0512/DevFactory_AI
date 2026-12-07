@@ -53,13 +53,13 @@ def run_mock_demonstration():
             ToolCallRequest(
                 id="call_create_stats",
                 tool_name="create_file",
-                arguments={"filename": "math_stats.py", "content": turn_1_code}
+                arguments={"filename": "math_stats.py", "content": turn_1_code},
             )
         ],
         finish_reason="tool_calls",
         prompt_tokens=45,
         completion_tokens=60,
-        total_tokens=105
+        total_tokens=105,
     )
 
     # Turn 2: LLM executes the file
@@ -69,13 +69,13 @@ def run_mock_demonstration():
             ToolCallRequest(
                 id="call_exec_stats",
                 tool_name="execute_python",
-                arguments={"filename": "math_stats.py"}
+                arguments={"filename": "math_stats.py"},
             )
         ],
         finish_reason="tool_calls",
         prompt_tokens=120,
         completion_tokens=25,
-        total_tokens=145
+        total_tokens=145,
     )
 
     # Turn 3: LLM observes stdout and synthesizes final response
@@ -92,7 +92,7 @@ def run_mock_demonstration():
         finish_reason="stop",
         prompt_tokens=165,
         completion_tokens=70,
-        total_tokens=235
+        total_tokens=235,
     )
 
     mock_llm.chat.side_effect = [resp_1, resp_2, resp_3]

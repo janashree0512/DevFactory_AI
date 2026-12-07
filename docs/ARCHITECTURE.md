@@ -65,9 +65,9 @@ Each stage:
 All artifact I/O goes through `ArtifactStore` bound to `runs/<run_id>/`:
 
 ```python
-store.save_json("requirements", req_doc)   # → runs/<run_id>/requirements.json
-store.save_markdown("design", design_md)   # → runs/<run_id>/design.md
-store.load_json("test_report")             # ← runs/<run_id>/test_report.json
+store.save_json("requirements", req_doc)  # → runs/<run_id>/requirements.json
+store.save_markdown("design", design_md)  # → runs/<run_id>/design.md
+store.load_json("test_report")  # ← runs/<run_id>/test_report.json
 ```
 
 The project workspace is at `runs/<run_id>/project/` — the Developer, Tester, and Debugger operate there.
@@ -110,8 +110,8 @@ Events are streamed to `runs/<run_id>/events.jsonl` as newline-delimited JSON. T
 
 ```python
 PATTERNS = [
-    (re.compile(r'gsk_[A-Za-z0-9]{10,}'), 'gsk_...xxxx'),
-    (re.compile(r'Bearer\s+[A-Za-z0-9\-_]{20,}'), 'Bearer ...xxxx'),
+    (re.compile(r"gsk_[A-Za-z0-9]{10,}"), "gsk_...xxxx"),
+    (re.compile(r"Bearer\s+[A-Za-z0-9\-_]{20,}"), "Bearer ...xxxx"),
 ]
 ```
 

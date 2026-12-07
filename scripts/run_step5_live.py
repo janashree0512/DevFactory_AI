@@ -35,11 +35,7 @@ def main():
     store = ArtifactStore(run_id=run_id)
     EventLogger(run_id=run_id)
 
-    cfg = replace(
-        base_cfg,
-        workspace_dir=store.project_dir,
-        require_user_approval=False
-    )
+    cfg = replace(base_cfg, workspace_dir=store.project_dir, require_user_approval=False)
 
     project_dir = store.project_dir
     src_dir = project_dir / "src"
@@ -51,45 +47,39 @@ def main():
     source_file = src_dir / "library_calc.py"
     initial_code = (
         '"""Library loan calculation utility."""\n\n'
-        'def calculate_overdue_fine(days_overdue: int, daily_rate: float) -> float:\n'
+        "def calculate_overdue_fine(days_overdue: int, daily_rate: float) -> float:\n"
         '    """Calculate late fine based on overdue days and daily rate."""\n'
-        '    if days_overdue <= 0:\n'
-        '        return 0.0\n'
-        '    # BUG: incorrect multiplier (doubling the fine erroneously)\n'
-        '    return round(days_overdue * daily_rate * 2.0, 2)\n'
+        "    if days_overdue <= 0:\n"
+        "        return 0.0\n"
+        "    # BUG: incorrect multiplier (doubling the fine erroneously)\n"
+        "    return round(days_overdue * daily_rate * 2.0, 2)\n"
     )
     source_file.write_text(initial_code, encoding="utf-8")
 
     # 2. Setup requirement-traced test case
     test_file = tests_dir / "test_fines.py"
     test_code = (
-        'from src.library_calc import calculate_overdue_fine\n\n'
-        'def test_r004_overdue_fine_calculation():\n'
+        "from src.library_calc import calculate_overdue_fine\n\n"
+        "def test_r004_overdue_fine_calculation():\n"
         '    """[R-004] Verify calculation of overdue loan fines based on daily rate."""\n'
-        '    fine = calculate_overdue_fine(days_overdue=5, daily_rate=1.50)\n'
+        "    fine = calculate_overdue_fine(days_overdue=5, daily_rate=1.50)\n"
         '    assert fine == 7.50, f"Expected fine 7.50, but got {fine}"\n\n'
-        'def test_r004_on_time_return_no_fine():\n'
+        "def test_r004_on_time_return_no_fine():\n"
         '    """[R-004] Verify no fine is charged when item is returned on time."""\n'
-        '    fine = calculate_overdue_fine(days_overdue=0, daily_rate=1.50)\n'
-        '    assert fine == 0.0\n'
+        "    fine = calculate_overdue_fine(days_overdue=0, daily_rate=1.50)\n"
+        "    assert fine == 0.0\n"
     )
     test_file.write_text(test_code, encoding="utf-8")
 
     print("\n--- STEP 1: Initial Test Run (Demonstrating Failing Test) ---")
-    test_res_1 = run_tests(
-        path="tests",
-        approved=True,
-        config=cfg,
-        coverage=True,
-        cov_path="src"
-    )
+    test_res_1 = run_tests(path="tests", approved=True, config=cfg, coverage=True, cov_path="src")
     report_1 = TestReport(
         total=test_res_1.get("total", 0),
         passed=test_res_1.get("passed", 0),
         failed=test_res_1.get("failed", 0),
         failures=test_res_1.get("failures", []),
         coverage=test_res_1.get("coverage", 0.0),
-        summary=test_res_1.get("summary", "")
+        summary=test_res_1.get("summary", ""),
     )
     store.save_json("test_report.json", report_1.to_dict())
 
@@ -121,7 +111,7 @@ def main():
         old_text="    return round(days_overdue * daily_rate * 2.0, 2)\n",
         new_text="    return round(days_overdue * daily_rate, 2)\n",
         approved=True,
-        config=cfg
+        config=cfg,
     )
     print(f"Edit File Result: Success={edit_res.get('success')}, Path={edit_res.get('filename')}")
     print(f"Patched Source Code:\n{source_file.read_text(encoding='utf-8')}")
@@ -130,20 +120,14 @@ def main():
     print("=" * 80)
     print("--- STEP 3: Passing Re-Run & Gate G4 Evaluation ---")
     print("=" * 80)
-    test_res_2 = run_tests(
-        path="tests",
-        approved=True,
-        config=cfg,
-        coverage=True,
-        cov_path="src"
-    )
+    test_res_2 = run_tests(path="tests", approved=True, config=cfg, coverage=True, cov_path="src")
     report_2 = TestReport(
         total=test_res_2.get("total", 0),
         passed=test_res_2.get("passed", 0),
         failed=test_res_2.get("failed", 0),
         failures=test_res_2.get("failures", []),
         coverage=test_res_2.get("coverage", 0.0),
-        summary=test_res_2.get("summary", "")
+        summary=test_res_2.get("summary", ""),
     )
     store.save_json("test_report.json", report_2.to_dict())
 

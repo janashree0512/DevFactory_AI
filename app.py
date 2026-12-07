@@ -44,11 +44,7 @@ def init_session_state(config: Config):
         st.session_state["selected_example"] = None
 
 
-def run_agent_workflow(
-    task: str,
-    config: Config,
-    runtime_settings: dict[str, Any]
-):
+def run_agent_workflow(task: str, config: Config, runtime_settings: dict[str, Any]):
     """
     Execute the agent ReAct loop with real GroqClient, progress indication, and error boundaries.
     Clears any prior results before running.
@@ -63,11 +59,13 @@ def run_agent_workflow(
         model_name=runtime_settings.get("model_name", config.model_name),
         max_iterations=runtime_settings.get("max_iterations", config.max_iterations),
         execution_timeout_seconds=runtime_settings.get("timeout", config.execution_timeout_seconds),
-        require_user_approval=runtime_settings.get("require_approval", config.require_user_approval),
+        require_user_approval=runtime_settings.get(
+            "require_approval", config.require_user_approval
+        ),
         max_tool_output_chars=config.max_tool_output_chars,
         max_history_messages=config.max_history_messages,
         workspace_dir=config.workspace_dir,
-        project_root=config.project_root
+        project_root=config.project_root,
     )
     st.session_state["last_run_model"] = effective_config.model_name
 
@@ -77,23 +75,27 @@ def run_agent_workflow(
     agent = CodeMateAgent(
         config=effective_config,
         registry=registry,
-        auto_approve=not effective_config.require_user_approval
+        auto_approve=not effective_config.require_user_approval,
     )
 
     try:
-        with st.spinner(f"Agent ({effective_config.model_name}) is planning, generating code, and verifying in the sandbox..."):
+        with st.spinner(
+            f"Agent ({effective_config.model_name}) is planning, generating code, and verifying in the sandbox..."
+        ):
             result: AgentResult = agent.run(task=task)
 
         st.session_state["current_result"] = result
         st.session_state["agent_status"] = "completed" if result.success else "failed"
 
         # Record into task history
-        st.session_state["tasks_history"].append({
-            "task": task,
-            "success": result.success,
-            "iterations": result.iterations,
-            "result": result
-        })
+        st.session_state["tasks_history"].append(
+            {
+                "task": task,
+                "success": result.success,
+                "iterations": result.iterations,
+                "result": result,
+            }
+        )
 
     except LLMAuthenticationError as err:
         st.session_state["agent_status"] = "failed"
@@ -110,7 +112,7 @@ def main():
         page_title="CodeMate AI - Autonomous Coding Agent",
         page_icon="🤖",
         layout="wide",
-        initial_sidebar_state="expanded"
+        initial_sidebar_state="expanded",
     )
 
     # Apply Developer Theme CSS
@@ -142,7 +144,7 @@ def main():
         history=st.session_state.tasks_history,
         workspace_dir=base_config.workspace_dir,
         on_new_task=handle_new_task,
-        on_select_history=handle_select_history
+        on_select_history=handle_select_history,
     )
 
     # Main Dashboard Header
@@ -165,7 +167,7 @@ def main():
         "Programming Task Instruction",
         value=current_val,
         placeholder="Describe the programming problem to solve, including target files, logic, and test verifications...",
-        height=95
+        height=95,
     )
 
     # Action Buttons Row
@@ -190,7 +192,11 @@ def main():
         elif not fresh_config.groq_api_key or fresh_config.groq_api_key == "your_groq_api_key_here":
             st.error("GROQ_API_KEY is empty or still the placeholder in .env")
         elif not fresh_config.groq_api_key.startswith("gsk_"):
-            masked = f"{fresh_config.groq_api_key[:4]}...{fresh_config.groq_api_key[-4:]}" if len(fresh_config.groq_api_key) > 8 else "[INVALID]"
+            masked = (
+                f"{fresh_config.groq_api_key[:4]}...{fresh_config.groq_api_key[-4:]}"
+                if len(fresh_config.groq_api_key) > 8
+                else "[INVALID]"
+            )
             st.error(f"Key should start with gsk_ (check for a copy/paste mistake; found {masked})")
         else:
             run_agent_workflow(user_prompt, fresh_config, runtime_settings)
@@ -207,14 +213,16 @@ def main():
 
     else:
         # Header Badge displaying Real Model Information used for this run
-        active_model = st.session_state.get("last_run_model", runtime_settings.get("model_name", base_config.model_name))
+        active_model = st.session_state.get(
+            "last_run_model", runtime_settings.get("model_name", base_config.model_name)
+        )
         st.markdown(
             f"<div style='margin-bottom: 15px; padding: 6px 12px; background-color: #1E293B; "
             f"border-left: 4px solid #3B82F6; border-radius: 4px; font-size: 0.85rem; color: #94A3B8;'>"
             f"🔵 <strong>LIVE RUN:</strong> Model: <code style='color: #60A5FA;'>{active_model}</code> &nbsp;|&nbsp; "
             f"Task: <em>{current_result.task[:70]}{'...' if len(current_result.task) > 70 else ''}</em>"
             f"</div>",
-            unsafe_allow_html=True
+            unsafe_allow_html=True,
         )
 
         # Render Telemetry Metrics Bar
@@ -222,7 +230,7 @@ def main():
             iterations=current_result.iterations,
             max_iterations=current_result.max_iterations,
             correction_attempts=current_result.correction_attempts,
-            total_tokens=current_result.total_tokens
+            total_tokens=current_result.total_tokens,
         )
 
         st.markdown("<br/>", unsafe_allow_html=True)
@@ -255,7 +263,7 @@ def main():
                     stdout=last_exec.get("stdout") or "",
                     stderr=last_exec.get("stderr") or "",
                     exit_code=last_exec.get("exit_code"),
-                    timed_out=last_exec.get("timed_out", False)
+                    timed_out=last_exec.get("timed_out", False),
                 )
 
                 # 3. Diagnostics Panel (if execution had errors)

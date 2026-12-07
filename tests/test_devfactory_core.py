@@ -51,7 +51,7 @@ def agent_test_config(tmp_path):
         workspace_dir=ws,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 
@@ -61,9 +61,7 @@ class TestLeastPrivilegeEnforcement:
     def test_agent_cannot_call_unallowed_tool(self, agent_test_config, test_run_dir):
         ArtifactStore(run_id="test_run_001", base_dir=test_run_dir.parent)
         spec = AgentSpec(
-            name="ReadOnlyResearcher",
-            allowed_tools=["read_file", "list_files"],
-            writable_dirs=[]
+            name="ReadOnlyResearcher", allowed_tools=["read_file", "list_files"], writable_dirs=[]
         )
         agent = BaseAgent(spec)
         scoped_registry = agent.build_scoped_registry(agent_test_config)
@@ -86,16 +84,14 @@ class TestLeastPrivilegeEnforcement:
         spec = AgentSpec(
             name="DocWriter",
             allowed_tools=["create_file", "read_file"],
-            writable_dirs=["docs"]  # Allowed to write ONLY in docs/
+            writable_dirs=["docs"],  # Allowed to write ONLY in docs/
         )
         agent = BaseAgent(spec)
         scoped_registry = agent.build_scoped_registry(agent_test_config)
 
         # 1. Attempt write outside docs/ -> BLOCKED
         res_blocked = scoped_registry.dispatch(
-            "create_file",
-            filename="src/malicious.py",
-            content="print('blocked')"
+            "create_file", filename="src/malicious.py", content="print('blocked')"
         )
         assert res_blocked["success"] is False
         assert "Permission denied" in res_blocked["error"]
@@ -104,18 +100,14 @@ class TestLeastPrivilegeEnforcement:
 
         # 2. Attempt write in root workspace -> BLOCKED
         res_root_blocked = scoped_registry.dispatch(
-            "create_file",
-            filename="root_script.py",
-            content="print('blocked')"
+            "create_file", filename="root_script.py", content="print('blocked')"
         )
         assert res_root_blocked["success"] is False
         assert "Permission denied" in res_root_blocked["error"]
 
         # 3. Write inside docs/ -> ALLOWED
         res_allowed = scoped_registry.dispatch(
-            "create_file",
-            filename="docs/architecture.md",
-            content="# Architecture Documentation"
+            "create_file", filename="docs/architecture.md", content="# Architecture Documentation"
         )
         assert res_allowed["success"] is True
         doc_file = agent_test_config.workspace_dir / "docs" / "architecture.md"
@@ -126,7 +118,7 @@ class TestLeastPrivilegeEnforcement:
         spec = AgentSpec(
             name="Auditor",
             allowed_tools=["create_file", "read_file"],
-            writable_dirs=[]  # Empty = read only
+            writable_dirs=[],  # Empty = read only
         )
         agent = BaseAgent(spec)
         scoped_registry = agent.build_scoped_registry(agent_test_config)
@@ -153,9 +145,9 @@ class TestArtifactStoreRoundTrip:
                     title="Task Creation",
                     description="User can create tasks",
                     priority="P0",
-                    acceptance_criteria=["Task has title", "Task has due date"]
+                    acceptance_criteria=["Task has title", "Task has due date"],
                 )
-            ]
+            ],
         )
 
         # Save JSON
@@ -171,7 +163,10 @@ class TestArtifactStoreRoundTrip:
         assert len(loaded_doc.requirements) == 1
         assert loaded_doc.requirements[0].id == "REQ-1"
         assert loaded_doc.requirements[0].priority == "P0"
-        assert loaded_doc.requirements[0].acceptance_criteria == ["Task has title", "Task has due date"]
+        assert loaded_doc.requirements[0].acceptance_criteria == [
+            "Task has title",
+            "Task has due date",
+        ]
 
     def test_artifact_store_markdown_and_project_files(self, test_run_dir):
         store = ArtifactStore(run_id="test_run_001", base_dir=test_run_dir.parent)
@@ -204,7 +199,7 @@ class TestArtifactValidators:
         assert "Expected JSON object (dict)" in err_list
 
         # Markdown wrapped valid JSON
-        valid_md, err_md, data_md = validate_json_string("```json\n{\"key\": \"val\"}\n```")
+        valid_md, err_md, data_md = validate_json_string('```json\n{"key": "val"}\n```')
         assert valid_md is True
         assert err_md is None
         assert data_md == {"key": "val"}
@@ -216,24 +211,28 @@ class TestArtifactValidators:
         assert "project_name" in err
 
         # Empty requirements
-        valid, err = validate_requirements_doc({"project_name": "App", "summary": "Sum", "requirements": []})
+        valid, err = validate_requirements_doc(
+            {"project_name": "App", "summary": "Sum", "requirements": []}
+        )
         assert valid is False
         assert "non-empty list of 'requirements'" in err
 
         # Valid requirements doc
-        valid_ok, err_ok = validate_requirements_doc({
-            "project_name": "App",
-            "summary": "Summary",
-            "requirements": [
-                {
-                    "id": "REQ-1",
-                    "title": "Init",
-                    "description": "Initialize app",
-                    "priority": "P0",
-                    "acceptance_criteria": ["Given config When loaded Then app starts"]
-                }
-            ]
-        })
+        valid_ok, err_ok = validate_requirements_doc(
+            {
+                "project_name": "App",
+                "summary": "Summary",
+                "requirements": [
+                    {
+                        "id": "REQ-1",
+                        "title": "Init",
+                        "description": "Initialize app",
+                        "priority": "P0",
+                        "acceptance_criteria": ["Given config When loaded Then app starts"],
+                    }
+                ],
+            }
+        )
         assert valid_ok is True
         assert err_ok is None
 
@@ -243,11 +242,13 @@ class TestArtifactValidators:
         assert valid is False
         assert "modules" in err
 
-        valid_ok, _ = validate_design_manifest({
-            "modules": ["core"],
-            "files": ["src/main.py"],
-            "requirement_map": {"REQ-1": ["src/main.py"]}
-        })
+        valid_ok, _ = validate_design_manifest(
+            {
+                "modules": ["core"],
+                "files": ["src/main.py"],
+                "requirement_map": {"REQ-1": ["src/main.py"]},
+            }
+        )
         assert valid_ok is True
 
     def test_validate_test_and_review_reports(self):
@@ -273,7 +274,7 @@ class TestRepairRetryLoop:
             name="RequirementsAgent",
             allowed_tools=[],
             writable_dirs=[],
-            expected_artifact_type="requirements"
+            expected_artifact_type="requirements",
         )
         agent = BaseAgent(spec)
 
@@ -281,25 +282,24 @@ class TestRepairRetryLoop:
         mock_llm.format_tool_schema.return_value = []
 
         # Turn 1: Model emits invalid JSON (missing project_name & requirements)
-        bad_response = LLMResponse(
-            content='{"summary": "Incomplete doc"}',
-            tool_calls=[]
-        )
+        bad_response = LLMResponse(content='{"summary": "Incomplete doc"}', tool_calls=[])
 
         # Turn 2: After repair prompt, model emits valid RequirementsDoc JSON
-        valid_json = json.dumps({
-            "project_name": "RepairProject",
-            "summary": "Recovered project specification",
-            "requirements": [
-                {
-                    "id": "REQ-1",
-                    "title": "Feature A",
-                    "description": "Do feature A",
-                    "priority": "P0",
-                    "acceptance_criteria": ["Given user action When processed Then succeed"]
-                }
-            ]
-        })
+        valid_json = json.dumps(
+            {
+                "project_name": "RepairProject",
+                "summary": "Recovered project specification",
+                "requirements": [
+                    {
+                        "id": "REQ-1",
+                        "title": "Feature A",
+                        "description": "Do feature A",
+                        "priority": "P0",
+                        "acceptance_criteria": ["Given user action When processed Then succeed"],
+                    }
+                ],
+            }
+        )
         recovered_response = LLMResponse(content=valid_json, tool_calls=[])
 
         mock_llm.chat.side_effect = [bad_response, recovered_response]
@@ -310,7 +310,7 @@ class TestRepairRetryLoop:
             store=store,
             event_logger=event_logger,
             config=agent_test_config,
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
 
         outcome: AgentOutcome = agent.run(ctx)
@@ -337,7 +337,7 @@ class TestRepairRetryLoop:
             name="RequirementsAgent",
             allowed_tools=[],
             writable_dirs=[],
-            expected_artifact_type="requirements"
+            expected_artifact_type="requirements",
         )
         agent = BaseAgent(spec)
 
@@ -355,7 +355,7 @@ class TestRepairRetryLoop:
             store=store,
             event_logger=event_logger,
             config=agent_test_config,
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
 
         outcome: AgentOutcome = agent.run(ctx)

@@ -332,3 +332,6 @@ On Groq's on-demand tier, models such as `openai/gpt-oss-120b` and `openai/gpt-o
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+![alt text](mermaid-diagram.svg)

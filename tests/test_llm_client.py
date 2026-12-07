@@ -33,7 +33,7 @@ def mock_config(tmp_path):
         workspace_dir=tmp_path,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 
@@ -50,7 +50,7 @@ class TestGroqClientMocked:
             max_tool_output_chars=4000,
             max_history_messages=30,
             workspace_dir=tmp_path,
-            project_root=tmp_path
+            project_root=tmp_path,
         )
         client = GroqClient(config=bad_config)
         with pytest.raises(LLMAuthenticationError) as exc:
@@ -101,10 +101,9 @@ class TestGroqClientMocked:
         mock_tool_call = MagicMock()
         mock_tool_call.id = "call_abc123"
         mock_tool_call.function.name = "create_file"
-        mock_tool_call.function.arguments = json.dumps({
-            "filename": "hello.py",
-            "content": "print('Hello world!')"
-        })
+        mock_tool_call.function.arguments = json.dumps(
+            {"filename": "hello.py", "content": "print('Hello world!')"}
+        )
 
         mock_choice = MagicMock()
         mock_choice.message.content = None
@@ -139,9 +138,7 @@ class TestGroqClientMocked:
         MagicMock()
         mock_res = MagicMock(status_code=401)
         mock_instance.chat.completions.create.side_effect = groq.AuthenticationError(
-            message="Invalid API Key",
-            response=mock_res,
-            body={"error": "unauthorized"}
+            message="Invalid API Key", response=mock_res, body={"error": "unauthorized"}
         )
 
         client = GroqClient(config=mock_config)
@@ -157,9 +154,7 @@ class TestGroqClientMocked:
 
         mock_res = MagicMock(status_code=429)
         mock_instance.chat.completions.create.side_effect = groq.RateLimitError(
-            message="Rate limit hit",
-            response=mock_res,
-            body={"error": "rate_limited"}
+            message="Rate limit hit", response=mock_res, body={"error": "rate_limited"}
         )
 
         client = GroqClient(config=mock_config)
@@ -203,7 +198,7 @@ class TestGroqClientMocked:
         mock_instance.chat.completions.create.side_effect = groq.APIStatusError(
             message="Error code: 404 - {'code': 'model_not_found'}",
             response=mock_res,
-            body={"error": {"code": "model_not_found"}}
+            body={"error": {"code": "model_not_found"}},
         )
 
         client = GroqClient(config=mock_config)
@@ -215,15 +210,15 @@ class TestGroqClientMocked:
 
     @patch("agent.llm_client.time.sleep", return_value=None)
     @patch("agent.llm_client.Groq")
-    def test_internal_server_error_5xx_retried_with_backoff(self, mock_groq_class, mock_sleep, mock_config):
+    def test_internal_server_error_5xx_retried_with_backoff(
+        self, mock_groq_class, mock_sleep, mock_config
+    ):
         mock_instance = MagicMock()
         mock_groq_class.return_value = mock_instance
 
         mock_res = MagicMock(status_code=500)
         err = groq.InternalServerError(
-            message="Internal Server Error",
-            response=mock_res,
-            body={"error": "internal_error"}
+            message="Internal Server Error", response=mock_res, body={"error": "internal_error"}
         )
 
         mock_choice = MagicMock()
@@ -252,7 +247,9 @@ class TestGroqClientMocked:
     def test_format_tool_schema_delegates_to_registry(self, mock_config):
         client = GroqClient(config=mock_config)
         mock_registry = MagicMock()
-        mock_registry.get_groq_schemas.return_value = [{"type": "function", "function": {"name": "test_tool"}}]
+        mock_registry.get_groq_schemas.return_value = [
+            {"type": "function", "function": {"name": "test_tool"}}
+        ]
 
         schemas = client.format_tool_schema(mock_registry)
         mock_registry.get_groq_schemas.assert_called_once()
@@ -269,7 +266,7 @@ class TestGroqClientMocked:
             message=(
                 "Error code: 400 - {'error': {'message': \"Tool call validation failed: missing properties: "
                 "'filename', 'content'\", 'code': 'tool_use_failed', "
-                "'failed_generation': '{\"name\": \"create_file\", \"arguments\": {\"project_name\": \"X\"}}'}}"
+                '\'failed_generation\': \'{"name": "create_file", "arguments": {"project_name": "X"}}\'}}'
             ),
             response=mock_res,
             body={"error": {"code": "tool_use_failed"}},
@@ -284,7 +281,9 @@ class TestGroqClientMocked:
 
     @patch("agent.llm_client.time.sleep", return_value=None)
     @patch("agent.llm_client.Groq")
-    def test_tpd_429_does_not_retry_and_redacts_secrets(self, mock_groq_class, mock_sleep, mock_config):
+    def test_tpd_429_does_not_retry_and_redacts_secrets(
+        self, mock_groq_class, mock_sleep, mock_config
+    ):
         """Daily TPD 429 raises DailyQuotaExceededError immediately with 0 retries and redacted text."""
         mock_instance = MagicMock()
         mock_groq_class.return_value = mock_instance
@@ -350,3 +349,75 @@ class TestGroqClientMocked:
         assert resp.content == "Recovered after TPM backoff."
         assert mock_instance.chat.completions.create.call_count == 3
         assert mock_sleep.call_count == 2
+
+    @patch("agent.llm_client.Groq")
+    def test_max_tokens_capped_per_model_family(self, mock_groq_class, mock_config):
+        """GroqClient caps max_tokens to avoid hitting 8K TPM/OTPM ceilings."""
+        from dataclasses import replace
+
+        mock_instance = MagicMock()
+        mock_groq_class.return_value = mock_instance
+
+        mock_choice = MagicMock()
+        mock_choice.message.content = "OK"
+        mock_choice.message.tool_calls = None
+        mock_choice.finish_reason = "stop"
+        mock_completion = MagicMock()
+        mock_completion.choices = [mock_choice]
+        mock_completion.usage = MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+        mock_completion.model = DEFAULT_MODEL
+        mock_instance.chat.completions.create.return_value = mock_completion
+
+        qwen_cfg = replace(mock_config, model_name="qwen/qwen3.8-27b")
+        qwen_client = GroqClient(config=qwen_cfg)
+        qwen_client.chat(messages=[{"role": "user", "content": "hi"}], max_tokens=8192)
+        qwen_kwargs = mock_instance.chat.completions.create.call_args.kwargs
+        assert qwen_kwargs["max_tokens"] <= 2048
+
+        default_cfg = replace(mock_config, model_name=DEFAULT_MODEL)
+        default_client = GroqClient(config=default_cfg)
+        default_client.chat(messages=[{"role": "user", "content": "hi"}], max_tokens=8192)
+        default_kwargs = mock_instance.chat.completions.create.call_args.kwargs
+        assert default_kwargs["max_tokens"] <= 3072
+
+    @patch("agent.llm_client.time.sleep", return_value=None)
+    @patch("agent.llm_client.Groq")
+    def test_otpm_429_halves_max_tokens_on_retry(self, mock_groq_class, mock_sleep, mock_config):
+        """OTPM 429 shrinks payload['max_tokens'] on retry instead of re-requesting the same size."""
+        from dataclasses import replace
+
+        mock_instance = MagicMock()
+        mock_groq_class.return_value = mock_instance
+
+        mock_res = MagicMock(status_code=429)
+        otpm_err = groq.RateLimitError(
+            message=(
+                "Error code: 429 - {'error': {'message': 'Rate limit reached for model `qwen/qwen3.8-27b` "
+                "on output tokens per minute (OTPM): Limit 4000, Used 2500, Requested 2048. Please try again in 2.0s.'}}"
+            ),
+            response=mock_res,
+            body={"error": {"message": "OTPM limit"}},
+        )
+
+        mock_choice = MagicMock()
+        mock_choice.message.content = "Recovered after OTPM reduction."
+        mock_choice.message.tool_calls = None
+        mock_choice.finish_reason = "stop"
+        mock_completion = MagicMock()
+        mock_completion.choices = [mock_choice]
+        mock_completion.usage = MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+        mock_completion.model = "qwen/qwen3.8-27b"
+
+        mock_instance.chat.completions.create.side_effect = [otpm_err, mock_completion]
+
+        qwen_cfg = replace(mock_config, model_name="qwen/qwen3.8-27b")
+        client = GroqClient(config=qwen_cfg)
+        resp = client.chat(messages=[{"role": "user", "content": "hi"}], max_tokens=2048)
+
+        assert resp.content == "Recovered after OTPM reduction."
+        assert mock_instance.chat.completions.create.call_count == 2
+        first_max = mock_instance.chat.completions.create.call_args_list[0].kwargs["max_tokens"]
+        second_max = mock_instance.chat.completions.create.call_args_list[1].kwargs["max_tokens"]
+        assert first_max == 2048
+        assert second_max == 1024
+        assert mock_sleep.call_count == 1

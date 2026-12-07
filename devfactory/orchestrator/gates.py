@@ -20,7 +20,11 @@ from pathlib import Path
 from typing import Any, Union
 
 from devfactory.artifacts.models import ReviewReport, TestReport
-from devfactory.artifacts.validators import validate_design_manifest, validate_requirements_doc
+from devfactory.artifacts.validators import (
+    check_artifact_idea_alignment,
+    validate_design_manifest,
+    validate_requirements_doc,
+)
 from devfactory.orchestrator.traceability import _is_test_path, _test_mentions_req_id
 
 
@@ -116,7 +120,9 @@ def derive_project_requirements(project_dir: Path) -> tuple[list[str], list[str]
 
     for fpath in py_files:
         try:
-            tree = ast.parse(fpath.read_text(encoding="utf-8", errors="replace"), filename=str(fpath))
+            tree = ast.parse(
+                fpath.read_text(encoding="utf-8", errors="replace"), filename=str(fpath)
+            )
         except SyntaxError:
             continue
         for node in ast.walk(tree):
@@ -215,7 +221,9 @@ def validate_requirements_lines(raw_text: str) -> tuple[list[str], list[str]]:
             continue
         base_name = re.split(r"[<>=!~\[\s]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
         if base_name in FORBIDDEN_PACKAGES or base_name in FORBIDDEN_IMPORT_MODULES:
-            errors.append(f"Line {lineno}: disallowed package '{base_name}' (use PyJWT instead of python-jose)")
+            errors.append(
+                f"Line {lineno}: disallowed package '{base_name}' (use PyJWT instead of python-jose)"
+            )
             continue
         valid_specs.append(line)
 
@@ -292,11 +300,21 @@ def _ensure_and_install_venv(
         try:
             venv.EnvBuilder(with_pip=True, system_site_packages=False).create(str(venv_dir))
         except Exception as exc:
-            return False, f"Failed to create per-run virtual environment at {venv_dir}: {exc}", venv_python, valid_specs
+            return (
+                False,
+                f"Failed to create per-run virtual environment at {venv_dir}: {exc}",
+                venv_python,
+                valid_specs,
+            )
         venv_python = get_venv_python(venv_dir)
 
     if not venv_python.exists():
-        return False, f"Virtual environment Python interpreter not found at {venv_python}.", venv_python, valid_specs
+        return (
+            False,
+            f"Virtual environment Python interpreter not found at {venv_python}.",
+            venv_python,
+            valid_specs,
+        )
 
     if not valid_specs:
         return True, None, venv_python, valid_specs
@@ -307,15 +325,19 @@ def _ensure_and_install_venv(
     return True, None, venv_python, valid_specs
 
 
-def _load_manifest_for_project(project_dir: Path, manifest_path: Path | None = None) -> dict[str, Any] | None:
+def _load_manifest_for_project(
+    project_dir: Path, manifest_path: Path | None = None
+) -> dict[str, Any] | None:
     """Resolve manifest.json from explicit path, sibling artifacts/, or project_dir."""
     candidates: list[Path] = []
     if manifest_path is not None:
         candidates.append(manifest_path)
-    candidates.extend([
-        project_dir.parent / "artifacts" / "manifest.json",
-        project_dir / "manifest.json",
-    ])
+    candidates.extend(
+        [
+            project_dir.parent / "artifacts" / "manifest.json",
+            project_dir / "manifest.json",
+        ]
+    )
     for cand in candidates:
         if cand.exists() and cand.is_file():
             try:
@@ -331,6 +353,7 @@ def _normalize_route(method: str, path: str) -> tuple[str, str]:
     """Normalize HTTP method and path (parameter names and trailing slashes) for comparison."""
     m = method.strip().upper()
     p = path.strip()
+    p = re.sub(r"<(?:[^:>]+:)?([^>]+)>", "{param}", p)
     p = re.sub(r"\{[^}]+\}", "{param}", p)
     if not p.startswith("/"):
         p = "/" + p
@@ -389,7 +412,11 @@ def _dotted_name(node: ast.AST) -> list[str]:
 def _extract_string_arg(call: ast.Call, kw_name: str, pos_index: int | None = None) -> str | None:
     """Extract constant string from call keyword or positional argument."""
     for kw in call.keywords:
-        if kw.arg == kw_name and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+        if (
+            kw.arg == kw_name
+            and isinstance(kw.value, ast.Constant)
+            and isinstance(kw.value.value, str)
+        ):
             return kw.value.value
     if pos_index is not None and len(call.args) > pos_index:
         arg = call.args[pos_index]
@@ -399,22 +426,26 @@ def _extract_string_arg(call: ast.Call, kw_name: str, pos_index: int | None = No
 
 
 def _file_has_web_indicators(py_files: list[Path]) -> bool:
-    """Return True if any source file imports fastapi or declares APIRouter/FastAPI."""
+    """Return True if any source file imports FastAPI/Starlette/Flask or declares app/router objects."""
     for fpath in py_files:
         try:
-            tree = ast.parse(fpath.read_text(encoding="utf-8", errors="replace"), filename=str(fpath))
+            tree = ast.parse(
+                fpath.read_text(encoding="utf-8", errors="replace"), filename=str(fpath)
+            )
         except SyntaxError:
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                if any(a.name.split(".")[0] in {"fastapi", "starlette"} for a in node.names):
+                if any(
+                    a.name.split(".")[0] in {"fastapi", "starlette", "flask"} for a in node.names
+                ):
                     return True
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                if node.module.split(".")[0] in {"fastapi", "starlette"}:
+                if node.module.split(".")[0] in {"fastapi", "starlette", "flask"}:
                     return True
             elif isinstance(node, ast.Call):
                 cname = _get_call_name(node.func)
-                if cname in {"FastAPI", "APIRouter"}:
+                if cname in {"FastAPI", "APIRouter", "Flask", "Blueprint"}:
                     return True
     return False
 
@@ -438,7 +469,7 @@ def _find_app_entrypoint(project_dir: Path, src_dir: Path) -> tuple[str | None, 
         except SyntaxError:
             continue
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _get_call_name(node.func) == "FastAPI":
+            if isinstance(node, ast.Call) and _get_call_name(node.func) in {"FastAPI", "Flask"}:
                 rel = path.relative_to(project_dir).with_suffix("")
                 return ".".join(rel.parts), path
 
@@ -451,7 +482,8 @@ def _inspect_app_in_venv(
     app_module: str,
 ) -> tuple[bool, bool, list[tuple[str, str]], str | None]:
     """
-    Import app_module inside the isolated per-run venv and inspect its route table.
+    Import app_module inside the isolated per-run venv and inspect its route table
+    (supporting FastAPI/Starlette `.routes` and Flask `.url_map.iter_rules()`).
 
     Returns (imported, has_app, routes_list, error_message).
     """
@@ -463,9 +495,16 @@ def _inspect_app_in_venv(
         "app = getattr(mod, 'app', None)\n"
         "if app is None:\n"
         "    for val in list(vars(mod).values()):\n"
-        "        if hasattr(val, 'routes') and callable(getattr(val, 'include_router', None)):\n"
+        "        if (hasattr(val, 'routes') and callable(getattr(val, 'include_router', None))) or (\n"
+        "            hasattr(val, 'url_map') and callable(getattr(getattr(val, 'url_map', None), 'iter_rules', None))\n"
+        "        ):\n"
         "            app = val\n"
         "            break\n"
+        "if app is None and callable(getattr(mod, 'create_app', None)):\n"
+        "    try:\n"
+        "        app = mod.create_app()\n"
+        "    except TypeError:\n"
+        "        app = None\n"
         "routes = []\n"
         "if app is not None and hasattr(app, 'routes'):\n"
         "    for r in app.routes:\n"
@@ -474,6 +513,16 @@ def _inspect_app_in_venv(
         "        if path and methods:\n"
         "            for m in sorted(methods):\n"
         "                routes.append([str(m).upper(), str(path)])\n"
+        "elif app is not None and hasattr(app, 'url_map') and callable(getattr(app.url_map, 'iter_rules', None)):\n"
+        "    for rule in app.url_map.iter_rules():\n"
+        "        if getattr(rule, 'endpoint', None) == 'static':\n"
+        "            continue\n"
+        "        path = getattr(rule, 'rule', None)\n"
+        "        raw_methods = set(getattr(rule, 'methods', None) or ())\n"
+        "        methods = sorted(m.upper() for m in raw_methods if m.upper() not in {'HEAD', 'OPTIONS'}) or sorted(m.upper() for m in raw_methods)\n"
+        "        if path and methods:\n"
+        "            for m in methods:\n"
+        "                routes.append([m, str(path)])\n"
         f"print({repr(marker)} + json.dumps({{'has_app': app is not None, 'routes': routes}}))\n"
     )
 
@@ -493,15 +542,25 @@ def _inspect_app_in_venv(
     if proc.returncode != 0:
         err_text = (proc.stderr or proc.stdout or "").strip()
         tail = err_text[-1200:] if len(err_text) > 1200 else err_text
-        return False, False, [], tail or f"Importing '{app_module}' exited with code {proc.returncode}."
+        return (
+            False,
+            False,
+            [],
+            tail or f"Importing '{app_module}' exited with code {proc.returncode}.",
+        )
 
     for line in reversed(proc.stdout.splitlines()):
         if line.startswith(marker):
-            payload = json.loads(line[len(marker):])
+            payload = json.loads(line[len(marker) :])
             routes = [(str(m).upper(), str(p)) for m, p in payload.get("routes", [])]
             return True, bool(payload.get("has_app")), routes, None
 
-    return False, False, [], f"Venv import check for '{app_module}' did not return route table metadata."
+    return (
+        False,
+        False,
+        [],
+        f"Venv import check for '{app_module}' did not return route table metadata.",
+    )
 
 
 def _resolve_module_to_file(
@@ -547,7 +606,9 @@ def _analyze_module_routers(
 ) -> dict[str, Any]:
     """Parse one Python file for router definitions, imports, include_router calls, and static routes."""
     try:
-        tree = ast.parse(py_path.read_text(encoding="utf-8", errors="replace"), filename=str(py_path))
+        tree = ast.parse(
+            py_path.read_text(encoding="utf-8", errors="replace"), filename=str(py_path)
+        )
     except SyntaxError:
         return {
             "defines_router": False,
@@ -579,34 +640,50 @@ def _analyze_module_routers(
                 resolved = _resolve_module_to_file(mod, node.level, py_path, src_dir, project_dir)
                 if resolved is None and node.level >= 1:
                     sub_mod = f"{mod}.{alias.name}" if mod else alias.name
-                    resolved = _resolve_module_to_file(sub_mod, node.level, py_path, src_dir, project_dir)
+                    resolved = _resolve_module_to_file(
+                        sub_mod, node.level, py_path, src_dir, project_dir
+                    )
                 elif resolved is None and mod in {"src", "src."}:
-                    resolved = _resolve_module_to_file(f"{mod}.{alias.name}" if mod else alias.name, 0, py_path, src_dir, project_dir)
+                    resolved = _resolve_module_to_file(
+                        f"{mod}.{alias.name}" if mod else alias.name,
+                        0,
+                        py_path,
+                        src_dir,
+                        project_dir,
+                    )
                 if resolved is not None:
                     local_name = alias.asname or alias.name
                     imports[local_name] = resolved
         elif isinstance(node, ast.Assign):
             if isinstance(node.value, ast.Call):
                 cname = _get_call_name(node.value.func)
-                if cname == "APIRouter":
+                if cname in {"APIRouter", "Blueprint"}:
                     defines_router = True
-                    prefix = _extract_string_arg(node.value, "prefix") or ""
+                    prefix = (
+                        _extract_string_arg(node.value, "prefix")
+                        or _extract_string_arg(node.value, "url_prefix")
+                        or ""
+                    )
                     for tgt in node.targets:
                         if isinstance(tgt, ast.Name):
                             router_prefixes[tgt.id] = prefix
-                elif cname == "FastAPI":
+                elif cname in {"FastAPI", "Flask"}:
                     defines_app = True
                     for tgt in node.targets:
                         if isinstance(tgt, ast.Name):
                             router_prefixes[tgt.id] = ""
 
-    # Second pass for include_router calls and @router.<method> decorators
+    # Second pass for include_router/register_blueprint calls and @router/@app decorators
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "include_router":
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"include_router", "register_blueprint"}
+        ):
             target_expr: ast.AST | None = node.args[0] if node.args else None
             if target_expr is None:
                 for kw in node.keywords:
-                    if kw.arg == "router":
+                    if kw.arg in {"router", "blueprint"}:
                         target_expr = kw.value
                         break
             if target_expr is not None:
@@ -616,9 +693,15 @@ def _analyze_module_routers(
                     if parts[0] in imports:
                         resolved_target = imports[parts[0]]
                     elif len(parts) >= 2:
-                        resolved_target = _resolve_module_to_file(".".join(parts[:-1]), 0, py_path, src_dir, project_dir)
+                        resolved_target = _resolve_module_to_file(
+                            ".".join(parts[:-1]), 0, py_path, src_dir, project_dir
+                        )
                 if resolved_target is not None:
-                    inc_prefix = _extract_string_arg(node, "prefix") or ""
+                    inc_prefix = (
+                        _extract_string_arg(node, "prefix")
+                        or _extract_string_arg(node, "url_prefix")
+                        or ""
+                    )
                     include_targets.append((resolved_target.resolve(), inc_prefix))
 
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -630,16 +713,22 @@ def _analyze_module_routers(
                     if attr in {"get", "post", "put", "delete", "patch", "options", "head"}:
                         if not defines_app and obj_name and obj_name != "app":
                             defines_router = True
-                        sub_path = _extract_string_arg(dec, "path", pos_index=0)
+                        sub_path = _extract_string_arg(
+                            dec, "path", pos_index=0
+                        ) or _extract_string_arg(dec, "rule", pos_index=0)
                         if sub_path is not None:
                             static_routes.append((attr.upper(), base_prefix + sub_path))
-                    elif attr == "api_route":
+                    elif attr in {"api_route", "route"}:
                         if not defines_app and obj_name and obj_name != "app":
                             defines_router = True
-                        sub_path = _extract_string_arg(dec, "path", pos_index=0)
+                        sub_path = _extract_string_arg(
+                            dec, "path", pos_index=0
+                        ) or _extract_string_arg(dec, "rule", pos_index=0)
                         methods = ["GET"]
                         for kw in dec.keywords:
-                            if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+                            if kw.arg == "methods" and isinstance(
+                                kw.value, (ast.List, ast.Tuple, ast.Set)
+                            ):
                                 extracted = [
                                     elt.value.upper()
                                     for elt in kw.value.elts
@@ -680,7 +769,11 @@ def _inspect_src_routers(
         analyses[fpath.resolve()] = _analyze_module_routers(fpath.resolve(), src_dir, project_dir)
 
     main_cand = src_dir / "main.py"
-    effective_main = main_cand.resolve() if main_cand.exists() else (entrypoint_path.resolve() if entrypoint_path else None)
+    effective_main = (
+        main_cand.resolve()
+        if main_cand.exists()
+        else (entrypoint_path.resolve() if entrypoint_path else None)
+    )
 
     router_files: list[Path] = []
     for fpath_resolved, info in sorted(analyses.items()):
@@ -737,6 +830,7 @@ def _inspect_src_routers(
 @dataclass
 class GateResult:
     """Result of evaluating a quality gate."""
+
     name: str
     passed: bool
     message: str
@@ -747,14 +841,19 @@ class GateResult:
             "name": self.name,
             "passed": self.passed,
             "message": self.message,
-            "details": self.details
+            "details": self.details,
         }
 
 
-def evaluate_gate_g1(artifacts_dir: Path) -> GateResult:
+def evaluate_gate_g1(
+    artifacts_dir: Path,
+    project_idea: str | None = None,
+    require_markdown: bool = False,
+) -> GateResult:
     """
     Gate G1 (Requirements Gate):
-    Validates that requirements.json exists and strictly conforms to requirements schema.
+    Validates that requirements.json exists, is non-empty, conforms to schema,
+    optionally verifies requirements.md exists and aligns with project_idea.
     """
     req_file = artifacts_dir / "requirements.json"
     if not req_file.exists():
@@ -762,34 +861,61 @@ def evaluate_gate_g1(artifacts_dir: Path) -> GateResult:
             name="G1",
             passed=False,
             message="Gate G1 failed: requirements.json not found in artifacts directory.",
-            details={"file": str(req_file)}
+            details={"file": str(req_file)},
         )
-    try:
-        data = json.loads(req_file.read_text(encoding="utf-8"))
-        is_valid, err = validate_requirements_doc(data)
-        if not is_valid:
+    if require_markdown:
+        req_md = artifacts_dir / "requirements.md"
+        if not req_md.is_file() or not req_md.read_text(encoding="utf-8", errors="replace").strip():
             return GateResult(
                 name="G1",
                 passed=False,
-                message=f"Gate G1 failed: {err}",
-                details={"error": err}
+                message="Gate G1 failed: requirements.md is missing or empty.",
+                details={"file": str(req_md)},
             )
+    try:
+        raw_text = req_file.read_text(encoding="utf-8")
+        if not raw_text.strip():
+            return GateResult(
+                name="G1",
+                passed=False,
+                message="Gate G1 failed: requirements.json is empty.",
+                details={"file": str(req_file)},
+            )
+        data = json.loads(raw_text)
+        is_valid, err = validate_requirements_doc(data)
+        if not is_valid:
+            return GateResult(
+                name="G1", passed=False, message=f"Gate G1 failed: {err}", details={"error": err}
+            )
+        if project_idea:
+            aligned, align_err = check_artifact_idea_alignment(project_idea, data)
+            if not aligned:
+                return GateResult(
+                    name="G1",
+                    passed=False,
+                    message=f"Gate G1 failed: {align_err}",
+                    details={"error": align_err},
+                )
         return GateResult(
             name="G1",
             passed=True,
             message="Gate G1 passed: Requirements specification is valid.",
-            details={"requirements_count": len(data.get("requirements", []))}
+            details={"requirements_count": len(data.get("requirements", []))},
         )
     except Exception as exc:
         return GateResult(
             name="G1",
             passed=False,
             message=f"Gate G1 failed with error: {exc}",
-            details={"exception": str(exc)}
+            details={"exception": str(exc)},
         )
 
 
-def evaluate_gate_g2(artifacts_dir: Path) -> GateResult:
+def evaluate_gate_g2(
+    artifacts_dir: Path,
+    expected_requirements: list[str] | None = None,
+    require_markdown: bool = False,
+) -> GateResult:
     """
     Gate G2 (Design Manifest Gate):
     Validates that manifest.json exists and conforms to DesignManifest schema.
@@ -800,17 +926,23 @@ def evaluate_gate_g2(artifacts_dir: Path) -> GateResult:
             name="G2",
             passed=False,
             message="Gate G2 failed: manifest.json not found in artifacts directory.",
-            details={"file": str(manifest_file)}
+            details={"file": str(manifest_file)},
         )
-    try:
-        data = json.loads(manifest_file.read_text(encoding="utf-8"))
-        is_valid, err = validate_design_manifest(data)
-        if not is_valid:
+    if require_markdown:
+        des_md = artifacts_dir / "design.md"
+        if not des_md.is_file() or not des_md.read_text(encoding="utf-8", errors="replace").strip():
             return GateResult(
                 name="G2",
                 passed=False,
-                message=f"Gate G2 failed: {err}",
-                details={"error": err}
+                message="Gate G2 failed: design.md is missing or empty.",
+                details={"file": str(des_md)},
+            )
+    try:
+        data = json.loads(manifest_file.read_text(encoding="utf-8"))
+        is_valid, err = validate_design_manifest(data, expected_requirements=expected_requirements)
+        if not is_valid:
+            return GateResult(
+                name="G2", passed=False, message=f"Gate G2 failed: {err}", details={"error": err}
             )
         return GateResult(
             name="G2",
@@ -818,15 +950,15 @@ def evaluate_gate_g2(artifacts_dir: Path) -> GateResult:
             message="Gate G2 passed: Design manifest is valid.",
             details={
                 "modules_count": len(data.get("modules", [])),
-                "files_count": len(data.get("files", []))
-            }
+                "files_count": len(data.get("files", [])),
+            },
         )
     except Exception as exc:
         return GateResult(
             name="G2",
             passed=False,
             message=f"Gate G2 failed with error: {exc}",
-            details={"exception": str(exc)}
+            details={"exception": str(exc)},
         )
 
 
@@ -854,7 +986,7 @@ def evaluate_gate_g3(
             name="G3",
             passed=False,
             message=f"Gate G3 failed: No Python files found in {src_dir}.",
-            details={"searched_dir": str(src_dir)}
+            details={"searched_dir": str(src_dir)},
         )
 
     # 1. Compile check (py_compile)
@@ -874,7 +1006,7 @@ def evaluate_gate_g3(
             name="G3",
             passed=False,
             message=f"Gate G3 failed: {len(compile_failures)} file(s) failed compilation.",
-            details={"compile_failures": compile_failures}
+            details={"compile_failures": compile_failures},
         )
 
     # 2. Ruff check
@@ -889,14 +1021,8 @@ def evaluate_gate_g3(
         cmd.extend(["--config", str(ruff_config.resolve())])
 
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(project_dir),
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        ruff_passed = (proc.returncode == 0)
+        proc = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=30)
+        ruff_passed = proc.returncode == 0
         ruff_output = proc.stdout.strip() if proc.stdout else proc.stderr.strip()
     except Exception as exc:
         ruff_passed = False
@@ -907,11 +1033,11 @@ def evaluate_gate_g3(
             name="G3",
             passed=False,
             message=f"Gate G3 failed: ruff check reported linting violations:\n{ruff_output}",
-            details={"ruff_output": ruff_output, "files_compiled": len(py_files)}
+            details={"ruff_output": ruff_output, "files_compiled": len(py_files)},
         )
 
     # 3. Step 14 Runtime, Venv, Contract, and Router Verification
-    manifest = _load_manifest_for_project(project_dir, manifest_path=manifest_path)
+    manifest = _load_manifest_for_project(project_dir, manifest_path=manifest_path) or {}
     expected_endpoints = _parse_manifest_endpoints(manifest)
     req_file = project_dir / "requirements.txt"
     req_has_packages = False
@@ -925,16 +1051,55 @@ def evaluate_gate_g3(
 
     derived_packages, disallowed_imports = derive_project_requirements(project_dir)
     app_module, entrypoint_path = _find_app_entrypoint(project_dir, src_dir)
-    unincluded_routers, _, static_routes = _inspect_src_routers(project_dir, src_dir, entrypoint_path)
-    has_web_app = _file_has_web_indicators(py_files) or bool(expected_endpoints) or bool(unincluded_routers)
+    unincluded_routers, _, static_routes = _inspect_src_routers(
+        project_dir, src_dir, entrypoint_path
+    )
+    has_web_app = (
+        _file_has_web_indicators(py_files) or bool(expected_endpoints) or bool(unincluded_routers)
+    )
 
-    should_verify_runtime = req_has_packages or req_has_errors or has_web_app or bool(disallowed_imports)
+    should_verify_runtime = (
+        req_has_packages or req_has_errors or has_web_app or bool(disallowed_imports)
+    )
     if not should_verify_runtime:
+        if app_module is not None:
+            startup_cmd = [
+                sys.executable,
+                "-c",
+                f"import importlib, sys; sys.path.insert(0, '.'); importlib.import_module('{app_module}')",
+            ]
+            try:
+                startup_proc = subprocess.run(
+                    startup_cmd,
+                    cwd=str(project_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if startup_proc.returncode != 0:
+                    err_out = (startup_proc.stderr or startup_proc.stdout or "").strip()
+                    return GateResult(
+                        name="G3",
+                        passed=False,
+                        message=f"Gate G3 failed startup verification for '{app_module}': {err_out}",
+                        details={"app_module": app_module, "startup_error": err_out},
+                    )
+            except Exception as exc:
+                return GateResult(
+                    name="G3",
+                    passed=False,
+                    message=f"Gate G3 failed startup verification for '{app_module}': {exc}",
+                    details={"app_module": app_module, "startup_error": str(exc)},
+                )
         return GateResult(
             name="G3",
             passed=True,
             message=f"Gate G3 passed: All {len(py_files)} file(s) compiled successfully and ruff check passed.",
-            details={"files_compiled": len(py_files), "ruff_output": ruff_output}
+            details={
+                "files_compiled": len(py_files),
+                "ruff_output": ruff_output,
+                "app_module": app_module,
+            },
         )
 
     failures: list[str] = []
@@ -946,7 +1111,9 @@ def evaluate_gate_g3(
 
     # (a) Per-run venv setup & pip install of requirements only
     venv_dir = project_dir / ".venv"
-    venv_ok, venv_err, venv_python, installed_specs = _ensure_and_install_venv(project_dir, req_file)
+    venv_ok, venv_err, venv_python, installed_specs = _ensure_and_install_venv(
+        project_dir, req_file
+    )
     if not venv_ok:
         failures.append(f"(a) Virtual environment / requirements install failed: {venv_err}")
 
@@ -966,10 +1133,12 @@ def evaluate_gate_g3(
             venv_python, project_dir, app_module
         )
         if not app_imported:
-            failures.append(f"(b) App module '{app_module}' failed to import in .venv: {import_err}")
+            failures.append(
+                f"(b) App module '{app_module}' failed to import in .venv: {import_err}"
+            )
         elif has_web_app and not has_app:
             failures.append(
-                f"(b) App module '{app_module}' imported cleanly but exposes no FastAPI/ASGI 'app' object."
+                f"(b) App module '{app_module}' imported cleanly but exposes no ASGI/WSGI 'app' object."
             )
     else:
         failures.append(
@@ -1070,7 +1239,11 @@ def _is_raises_or_unittest_assert(call: ast.Call) -> bool:
     if isinstance(func, ast.Attribute):
         if func.attr in {"raises", "warns", "fail"}:
             return True
-        if isinstance(func.value, ast.Name) and func.value.id == "self" and func.attr.startswith("assert"):
+        if (
+            isinstance(func.value, ast.Name)
+            and func.value.id == "self"
+            and func.attr.startswith("assert")
+        ):
             return True
     elif isinstance(func, ast.Name) and func.id in {"raises", "warns", "fail"}:
         return True
@@ -1105,7 +1278,9 @@ def _analyze_test_function_vacuity(
         if isinstance(sub, ast.Assert):
             if _is_vacuous_assert_expr(sub.test):
                 src_seg = ast.unparse(sub.test) if hasattr(ast, "unparse") else "vacuous assert"
-                vacuous_details.append(f"line {getattr(sub, 'lineno', fn_node.lineno)}: assert {src_seg}")
+                vacuous_details.append(
+                    f"line {getattr(sub, 'lineno', fn_node.lineno)}: assert {src_seg}"
+                )
             else:
                 substantive_count += 1
         elif isinstance(sub, ast.Call) and _is_raises_or_unittest_assert(sub):
@@ -1141,7 +1316,8 @@ def check_tests_vacuity(project_dir: Path) -> tuple[list[dict[str, Any]], list[d
         return vacuous_tests, non_vacuous_tests
 
     test_files = [
-        p for p in _iter_py_files(tests_dir)
+        p
+        for p in _iter_py_files(tests_dir)
         if p.name != "conftest.py" and (p.name.startswith("test_") or p.name.endswith("_test.py"))
     ]
 
@@ -1154,46 +1330,56 @@ def check_tests_vacuity(project_dir: Path) -> tuple[list[dict[str, Any]], list[d
             source = tfile.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(source, filename=str(tfile))
         except SyntaxError as exc:
-            vacuous_tests.append({
-                "file": rel_tpath,
-                "test": "<module>",
-                "fn_name": "<module>",
-                "line": exc.lineno or 1,
-                "reason": f"SyntaxError in test file: {exc}",
-                "vacuous_details": [],
-            })
+            vacuous_tests.append(
+                {
+                    "file": rel_tpath,
+                    "test": "<module>",
+                    "fn_name": "<module>",
+                    "line": exc.lineno or 1,
+                    "reason": f"SyntaxError in test file: {exc}",
+                    "vacuous_details": [],
+                }
+            )
             continue
 
         for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+                "test_"
+            ):
                 doc = ast.get_docstring(node) or ""
                 is_vac, violation = _analyze_test_function_vacuity(node, rel_tpath, node.name)
                 if is_vac and violation is not None:
                     vacuous_tests.append(violation)
                 else:
-                    non_vacuous_tests.append({
-                        "file": rel_tpath,
-                        "test": node.name,
-                        "fn_name": node.name,
-                        "docstring": doc,
-                        "line": node.lineno,
-                    })
+                    non_vacuous_tests.append(
+                        {
+                            "file": rel_tpath,
+                            "test": node.name,
+                            "fn_name": node.name,
+                            "docstring": doc,
+                            "line": node.lineno,
+                        }
+                    )
             elif isinstance(node, ast.ClassDef):
                 for sub in node.body:
-                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name.startswith("test_"):
+                    if isinstance(
+                        sub, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ) and sub.name.startswith("test_"):
                         doc = ast.get_docstring(sub) or ""
                         qual = f"{node.name}::{sub.name}"
                         is_vac, violation = _analyze_test_function_vacuity(sub, rel_tpath, qual)
                         if is_vac and violation is not None:
                             vacuous_tests.append(violation)
                         else:
-                            non_vacuous_tests.append({
-                                "file": rel_tpath,
-                                "test": qual,
-                                "fn_name": sub.name,
-                                "docstring": doc,
-                                "line": sub.lineno,
-                            })
+                            non_vacuous_tests.append(
+                                {
+                                    "file": rel_tpath,
+                                    "test": qual,
+                                    "fn_name": sub.name,
+                                    "docstring": doc,
+                                    "line": sub.lineno,
+                                }
+                            )
 
     return vacuous_tests, non_vacuous_tests
 
@@ -1254,7 +1440,7 @@ def evaluate_gate_g4(
                 name="G4",
                 passed=False,
                 message=f"Gate G4 failed: Test report file not found at {test_report}.",
-                details={"file": str(test_report)}
+                details={"file": str(test_report)},
             )
         try:
             report_data = json.loads(test_report.read_text(encoding="utf-8"))
@@ -1264,7 +1450,7 @@ def evaluate_gate_g4(
                 name="G4",
                 passed=False,
                 message=f"Gate G4 failed to parse test report: {exc}",
-                details={"error": str(exc)}
+                details={"error": str(exc)},
             )
     elif isinstance(test_report, dict):
         report = TestReport.from_dict(test_report)
@@ -1275,7 +1461,7 @@ def evaluate_gate_g4(
             name="G4",
             passed=False,
             message="Gate G4 failed: Invalid test report format provided.",
-            details={"type": type(test_report).__name__}
+            details={"type": type(test_report).__name__},
         )
 
     eff_project, eff_artifacts = _resolve_g4_dirs(test_report, project_dir, artifacts_dir)
@@ -1309,14 +1495,14 @@ def evaluate_gate_g4(
                 f"{v['file']}::{v['test']} (line {v['line']}: {v['reason']})"
                 for v in vacuous_tests[:10]
             )
-            g4_reasons.append(
-                f"Vacuity check rejected {len(vacuous_tests)} test(s): {listed}"
-            )
+            g4_reasons.append(f"Vacuity check rejected {len(vacuous_tests)} test(s): {listed}")
 
         manifest_data: dict[str, Any] = {}
         if eff_artifacts is not None and (eff_artifacts / "manifest.json").exists():
             try:
-                loaded_man = json.loads((eff_artifacts / "manifest.json").read_text(encoding="utf-8"))
+                loaded_man = json.loads(
+                    (eff_artifacts / "manifest.json").read_text(encoding="utf-8")
+                )
                 if isinstance(loaded_man, dict):
                     manifest_data = loaded_man
             except Exception:
@@ -1328,13 +1514,13 @@ def evaluate_gate_g4(
                 missing_test_files.append(norm_f)
 
         if missing_test_files:
-            g4_reasons.append(
-                f"Missing manifest test file(s): {missing_test_files}"
-            )
+            g4_reasons.append(f"Missing manifest test file(s): {missing_test_files}")
 
         if eff_artifacts is not None and (eff_artifacts / "requirements.json").exists():
             try:
-                req_data = json.loads((eff_artifacts / "requirements.json").read_text(encoding="utf-8"))
+                req_data = json.loads(
+                    (eff_artifacts / "requirements.json").read_text(encoding="utf-8")
+                )
             except Exception:
                 req_data = {}
             reqs = req_data.get("requirements", []) if isinstance(req_data, dict) else []
@@ -1345,7 +1531,8 @@ def evaluate_gate_g4(
                 if not rid:
                     continue
                 matched = [
-                    t for t in non_vacuous_tests
+                    t
+                    for t in non_vacuous_tests
                     if _test_mentions_req_id(t["fn_name"], t["docstring"], rid)
                 ]
                 if not matched:
@@ -1393,9 +1580,7 @@ def evaluate_gate_g4(
     )
 
 
-def evaluate_gate_g5(
-    review_report: Union[ReviewReport, dict[str, Any], Path]
-) -> GateResult:
+def evaluate_gate_g5(review_report: Union[ReviewReport, dict[str, Any], Path]) -> GateResult:
     """
     Gate G5 (Code Review Gate):
     - No critical findings allowed (severity == 'critical').
@@ -1407,7 +1592,7 @@ def evaluate_gate_g5(
                 name="G5",
                 passed=False,
                 message=f"Gate G5 failed: Review report file not found at {review_report}.",
-                details={"file": str(review_report)}
+                details={"file": str(review_report)},
             )
         try:
             report_data = json.loads(review_report.read_text(encoding="utf-8"))
@@ -1417,7 +1602,7 @@ def evaluate_gate_g5(
                 name="G5",
                 passed=False,
                 message=f"Gate G5 failed to parse review report: {exc}",
-                details={"error": str(exc)}
+                details={"error": str(exc)},
             )
     elif isinstance(review_report, dict):
         report = ReviewReport.from_dict(review_report)
@@ -1428,7 +1613,7 @@ def evaluate_gate_g5(
             name="G5",
             passed=False,
             message="Gate G5 failed: Invalid review report format provided.",
-            details={"type": type(review_report).__name__}
+            details={"type": type(review_report).__name__},
         )
 
     critical_findings = [f for f in report.findings if f.severity.lower() == "critical"]
@@ -1446,7 +1631,7 @@ def evaluate_gate_g5(
                 "major_count": len(major_findings),
                 "major_findings": [f.to_dict() for f in major_findings],
                 "minor_count": len(minor_findings),
-            }
+            },
         )
 
     return GateResult(
@@ -1462,7 +1647,7 @@ def evaluate_gate_g5(
             "major_findings": [f.to_dict() for f in major_findings],
             "minor_count": len(minor_findings),
             "verdict": report.verdict,
-        }
+        },
     )
 
 
@@ -1478,7 +1663,7 @@ def evaluate_gate_g6(project_dir: Path) -> GateResult:
             name="G6",
             passed=False,
             message="Gate G6 failed: README.md not found in project directory.",
-            details={"missing_file": "README.md"}
+            details={"missing_file": "README.md"},
         )
 
     docs_dir = project_dir / "docs"
@@ -1488,7 +1673,14 @@ def evaluate_gate_g6(project_dir: Path) -> GateResult:
             name="G6",
             passed=False,
             message="Gate G6 failed: Neither docs/ directory nor docs/ARCHITECTURE.md found.",
-            details={"missing_file": "docs/ARCHITECTURE.md"}
+            details={"missing_file": "docs/ARCHITECTURE.md"},
+        )
+    if arch_doc.exists() and not arch_doc.read_text(encoding="utf-8", errors="replace").strip():
+        return GateResult(
+            name="G6",
+            passed=False,
+            message="Gate G6 failed: docs/ARCHITECTURE.md is empty.",
+            details={"empty_file": "docs/ARCHITECTURE.md"},
         )
 
     readme_content = readme_path.read_text(encoding="utf-8", errors="replace").lower()
@@ -1505,7 +1697,7 @@ def evaluate_gate_g6(project_dir: Path) -> GateResult:
             name="G6",
             passed=False,
             message=f"Gate G6 failed: README.md is missing required section(s): {', '.join(missing_sections)}.",
-            details={"missing_sections": missing_sections}
+            details={"missing_sections": missing_sections},
         )
 
     return GateResult(
@@ -1515,6 +1707,6 @@ def evaluate_gate_g6(project_dir: Path) -> GateResult:
         details={
             "readme_present": True,
             "docs_present": True,
-            "required_sections_present": required_sections
-        }
+            "required_sections_present": required_sections,
+        },
     )

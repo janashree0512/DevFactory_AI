@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from config import Config
 from tools.execution_tool import execute_python, run_shell, run_tests
 from tools.file_tools import (
+    append_file,
     create_file,
     delete_file,
     edit_file,
@@ -35,6 +36,7 @@ from tools.file_tools import (
 @dataclass
 class ToolDefinition:
     """Stores metadata, signature, and callable handler for a registered tool."""
+
     name: str
     description: str
     func: Callable[..., Dict[str, Any]]
@@ -66,10 +68,7 @@ class ToolRegistry:
         clean_name = name.strip()
         sig = inspect.signature(func)
         self._tools[clean_name] = ToolDefinition(
-            name=clean_name,
-            description=description.strip(),
-            func=func,
-            signature=sig
+            name=clean_name, description=description.strip(), func=func, signature=sig
         )
 
     def get_tool(self, name: str) -> Optional[ToolDefinition]:
@@ -81,14 +80,13 @@ class ToolRegistry:
         tool_list = []
         for name, tool_def in self._tools.items():
             params = [
-                param_name for param_name in tool_def.signature.parameters.keys()
+                param_name
+                for param_name in tool_def.signature.parameters.keys()
                 if param_name != "config"
             ]
-            tool_list.append({
-                "name": name,
-                "description": tool_def.description,
-                "parameters": params
-            })
+            tool_list.append(
+                {"name": name, "description": tool_def.description, "parameters": params}
+            )
         return tool_list
 
     def get_groq_schemas(self) -> List[Dict[str, Any]]:
@@ -101,21 +99,11 @@ class ToolRegistry:
             required: List[str] = []
 
             for param_name, param in tool_def.signature.parameters.items():
-                if param_name in {"config"}:
+                if param_name in {"config", "approved"}:
                     continue
 
-                ann = param.annotation
+                ann = self._unwrap_optional_annotation(param.annotation)
                 origin = typing.get_origin(ann)
-                # Handle both typing.Optional[X] / typing.Union[X, None]
-                # and the Python 3.10+ `X | None` syntax (types.UnionType).
-                is_union = origin is typing.Union
-                if not is_union and isinstance(ann, types.UnionType):
-                    is_union = True
-                if is_union:
-                    union_args = [a for a in typing.get_args(ann) if a is not type(None)]
-                    if len(union_args) == 1:
-                        ann = union_args[0]
-                        origin = typing.get_origin(ann)
 
                 if ann is int:
                     prop = {"type": "integer", "description": f"Parameter: {param_name}"}
@@ -135,7 +123,7 @@ class ToolRegistry:
                     prop = {
                         "type": "array",
                         "items": {"type": item_type},
-                        "description": f"Parameter: {param_name}"
+                        "description": f"Parameter: {param_name}",
                     }
                 else:
                     prop = {"type": "string", "description": f"Parameter: {param_name}"}
@@ -144,23 +132,47 @@ class ToolRegistry:
                 if param.default is inspect.Parameter.empty:
                     required.append(param_name)
 
-            schemas.append({
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": tool_def.description,
-                    "parameters": {
-                        "type": "object",
-                        "properties": properties,
-                        "required": required
-                    }
+            schemas.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": tool_def.description,
+                        "parameters": {
+                            "type": "object",
+                            "properties": properties,
+                            "required": required,
+                        },
+                    },
                 }
-            })
+            )
         return schemas
+
+    @staticmethod
+    def _unwrap_optional_annotation(ann: Any) -> Any:
+        """Return underlying annotation if Optional[T] / T | None, else ann."""
+        origin = typing.get_origin(ann)
+        is_union = origin is typing.Union or isinstance(ann, types.UnionType)
+        if is_union:
+            non_none = [a for a in typing.get_args(ann) if a is not type(None)]
+            if len(non_none) == 1:
+                return non_none[0]
+        return ann
+
+    @staticmethod
+    def _allows_none(param: inspect.Parameter) -> bool:
+        """True if parameter defaults to None or has Optional / Union[..., None] annotation."""
+        if param.default is None:
+            return True
+        ann = param.annotation
+        origin = typing.get_origin(ann)
+        if origin is typing.Union or isinstance(ann, types.UnionType):
+            return type(None) in typing.get_args(ann)
+        return False
 
     def validate_arguments(self, tool_def: ToolDefinition, kwargs: Dict[str, Any]) -> Optional[str]:
         """
-        Validate incoming arguments against the tool's signature.
+        Validate incoming arguments against the tool's signature and parameter types.
         Returns an error string if validation fails, or None if valid.
         """
         sig = tool_def.signature
@@ -177,6 +189,51 @@ class ToolRegistry:
             if arg_name not in accepted_params:
                 return f"Unexpected argument '{arg_name}' passed to tool '{tool_def.name}'."
 
+        # Check types and non-empty string constraints for provided arguments
+        for arg_name, arg_val in kwargs.items():
+            if arg_name == "config" or arg_name not in sig.parameters:
+                continue
+            param = sig.parameters[arg_name]
+            if arg_val is None:
+                if self._allows_none(param):
+                    continue
+                return f"Argument '{arg_name}' for tool '{tool_def.name}' cannot be None."
+
+            expected = self._unwrap_optional_annotation(param.annotation)
+            origin = typing.get_origin(expected)
+            if expected is str:
+                if not isinstance(arg_val, str):
+                    return (
+                        f"Argument '{arg_name}' for tool '{tool_def.name}' must be a string, "
+                        f"got {type(arg_val).__name__}."
+                    )
+                if arg_name in {"filename", "command", "pattern"} and not arg_val.strip():
+                    return f"Argument '{arg_name}' for tool '{tool_def.name}' cannot be empty."
+            elif expected is bool:
+                if not isinstance(arg_val, bool):
+                    return (
+                        f"Argument '{arg_name}' for tool '{tool_def.name}' must be a boolean, "
+                        f"got {type(arg_val).__name__}."
+                    )
+            elif expected is int:
+                if not isinstance(arg_val, int) or isinstance(arg_val, bool):
+                    return (
+                        f"Argument '{arg_name}' for tool '{tool_def.name}' must be an integer, "
+                        f"got {type(arg_val).__name__}."
+                    )
+            elif expected is float:
+                if not isinstance(arg_val, (int, float)) or isinstance(arg_val, bool):
+                    return (
+                        f"Argument '{arg_name}' for tool '{tool_def.name}' must be a number, "
+                        f"got {type(arg_val).__name__}."
+                    )
+            elif expected is list or origin in (list, typing.List, typing.Sequence):
+                if not isinstance(arg_val, list):
+                    return (
+                        f"Argument '{arg_name}' for tool '{tool_def.name}' must be a list, "
+                        f"got {type(arg_val).__name__}."
+                    )
+
         return None
 
     def dispatch(self, tool_name: str, **kwargs: Any) -> Dict[str, Any]:
@@ -192,7 +249,7 @@ class ToolRegistry:
             return {
                 "success": False,
                 "tool_name": tool_name,
-                "error": f"Tool '{tool_name}' not found. Available tools: {available}"
+                "error": f"Tool '{tool_name}' not found. Available tools: {available}",
             }
 
         # Validate arguments before execution
@@ -201,7 +258,7 @@ class ToolRegistry:
             return {
                 "success": False,
                 "tool_name": tool_name,
-                "error": f"Invalid arguments supplied for tool '{tool_name}': {val_error}"
+                "error": f"Invalid arguments supplied for tool '{tool_name}': {val_error}",
             }
 
         try:
@@ -212,13 +269,13 @@ class ToolRegistry:
             return {
                 "success": False,
                 "tool_name": tool_name,
-                "error": f"Argument type error in tool '{tool_name}': {err}"
+                "error": f"Argument type error in tool '{tool_name}': {err}",
             }
         except Exception as err:
             return {
                 "success": False,
                 "tool_name": tool_name,
-                "error": f"Unexpected error while executing tool '{tool_name}': {err}"
+                "error": f"Unexpected error while executing tool '{tool_name}': {err}",
             }
 
 
@@ -232,7 +289,11 @@ def update_plan(steps: List[str]) -> Dict[str, Any]:
     if not isinstance(steps, list):
         return {"success": False, "error": "steps must be a list of strings."}
     _STANDALONE_PLAN = [str(s).strip() for s in steps if str(s).strip()]
-    return {"success": True, "message": f"Plan updated with {len(_STANDALONE_PLAN)} steps.", "plan": list(_STANDALONE_PLAN)}
+    return {
+        "success": True,
+        "message": f"Plan updated with {len(_STANDALONE_PLAN)} steps.",
+        "plan": list(_STANDALONE_PLAN),
+    }
 
 
 def show_plan() -> Dict[str, Any]:
@@ -251,14 +312,40 @@ def create_default_registry(config: Optional[Config] = None) -> ToolRegistry:
     registry = ToolRegistry()
 
     # Bind config to tools if provided
-    def _create_file(filename: str, content: str, overwrite: bool = False, approved: bool = False) -> Dict[str, Any]:
-        return create_file(filename=filename, content=content, overwrite=overwrite, approved=approved, config=config)
+    def _create_file(
+        filename: str, content: str, overwrite: bool = False, approved: bool = False
+    ) -> Dict[str, Any]:
+        return create_file(
+            filename=filename,
+            content=content,
+            overwrite=overwrite,
+            approved=approved,
+            config=config,
+        )
+
+    def _append_file(
+        filename: str, content: str, approved: bool = False
+    ) -> Dict[str, Any]:
+        return append_file(
+            filename=filename,
+            content=content,
+            approved=approved,
+            config=config,
+        )
 
     def _read_file(filename: str) -> Dict[str, Any]:
         return read_file(filename=filename, config=config)
 
-    def _edit_file(filename: str, old_text: str, new_text: str, approved: bool = False) -> Dict[str, Any]:
-        return edit_file(filename=filename, old_text=old_text, new_text=new_text, approved=approved, config=config)
+    def _edit_file(
+        filename: str, old_text: str, new_text: str, approved: bool = False
+    ) -> Dict[str, Any]:
+        return edit_file(
+            filename=filename,
+            old_text=old_text,
+            new_text=new_text,
+            approved=approved,
+            config=config,
+        )
 
     def _list_files(directory: str = "") -> Dict[str, Any]:
         return list_files(directory=directory, config=config)
@@ -269,69 +356,78 @@ def create_default_registry(config: Optional[Config] = None) -> ToolRegistry:
     def _search_files(pattern: str, directory: str = "") -> Dict[str, Any]:
         return search_files(pattern=pattern, directory=directory, config=config)
 
-    def _execute_python(filename: str, approved: bool = False, timeout: Optional[int] = None) -> Dict[str, Any]:
+    def _execute_python(
+        filename: str, approved: bool = False, timeout: Optional[int] = None
+    ) -> Dict[str, Any]:
         return execute_python(filename=filename, approved=approved, timeout=timeout, config=config)
 
-    def _run_shell(command: str, approved: bool = False, timeout: Optional[int] = None) -> Dict[str, Any]:
+    def _run_shell(
+        command: str, approved: bool = False, timeout: Optional[int] = None
+    ) -> Dict[str, Any]:
         return run_shell(command=command, approved=approved, timeout=timeout, config=config)
 
-    def _run_tests(path: str = "", approved: bool = False, timeout: Optional[int] = None) -> Dict[str, Any]:
+    def _run_tests(
+        path: str = "", approved: bool = False, timeout: Optional[int] = None
+    ) -> Dict[str, Any]:
         return run_tests(path=path, approved=approved, timeout=timeout, config=config)
 
     registry.register(
         name="create_file",
         description="Create a new text file inside the sandboxed workspace. Requires approved=True if overwrite=True on an existing file.",
-        func=_create_file
+        func=_create_file,
+    )
+    registry.register(
+        name="append_file",
+        description="Append a chunk of code or text to an existing workspace file (use with create_file for large modules).",
+        func=_append_file,
     )
     registry.register(
         name="read_file",
         description="Read the text content of a file located within the sandboxed workspace.",
-        func=_read_file
+        func=_read_file,
     )
     registry.register(
         name="edit_file",
         description="Replace exactly one occurrence of old_text with new_text in a workspace file. Preferred over rewriting whole files.",
-        func=_edit_file
+        func=_edit_file,
     )
     registry.register(
         name="list_files",
         description="List files and subfolders located inside the sandboxed workspace.",
-        func=_list_files
+        func=_list_files,
     )
     registry.register(
         name="search_files",
         description="Grep-like text pattern search across files in the workspace. Returns filename, line number, and line content.",
-        func=_search_files
+        func=_search_files,
     )
     registry.register(
         name="delete_file",
         description="Delete a file from the sandboxed workspace. Mandatory approval required (approved=True).",
-        func=_delete_file
+        func=_delete_file,
     )
     registry.register(
         name="execute_python",
         description="Execute a Python script located within the sandboxed workspace with strict timeout and sanitized environment. Mandatory approval required (approved=True).",
-        func=_execute_python
+        func=_execute_python,
     )
     registry.register(
         name="run_shell",
         description="Run an allowlisted command (pytest, python, pip install, ls, cat) in the workspace sandbox without shell=True. Approval required (approved=True).",
-        func=_run_shell
+        func=_run_shell,
     )
     registry.register(
         name="run_tests",
         description="Run pytest inside the sandboxed workspace and return a compact pass/fail summary plus failing test names. Approval required (approved=True).",
-        func=_run_tests
+        func=_run_tests,
     )
     registry.register(
         name="update_plan",
         description="Store or update a numbered step-by-step task plan. Call this first for multi-step tasks.",
-        func=update_plan
+        func=update_plan,
     )
     registry.register(
-        name="show_plan",
-        description="View the current numbered task plan.",
-        func=show_plan
+        name="show_plan", description="View the current numbered task plan.", func=show_plan
     )
 
     return registry

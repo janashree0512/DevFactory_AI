@@ -43,9 +43,9 @@ def demo_working_program():
             ToolCallRequest(
                 id="call_fib_create",
                 tool_name="create_file",
-                arguments={"filename": "fibonacci.py", "content": script_content}
+                arguments={"filename": "fibonacci.py", "content": script_content},
             )
-        ]
+        ],
     )
     resp_2 = LLMResponse(
         content="Executing to verify Fibonacci sequence.",
@@ -53,13 +53,13 @@ def demo_working_program():
             ToolCallRequest(
                 id="call_fib_exec",
                 tool_name="execute_python",
-                arguments={"filename": "fibonacci.py"}
+                arguments={"filename": "fibonacci.py"},
             )
-        ]
+        ],
     )
     resp_3 = LLMResponse(
         content="The script fibonacci.py ran successfully and the assertions verified [0, 1, 1, 2, 3, 5].",
-        tool_calls=[]
+        tool_calls=[],
     )
 
     mock_llm.chat.side_effect = [resp_1, resp_2, resp_3]
@@ -86,7 +86,9 @@ def demo_syntax_error_correction():
     mock_llm.format_tool_schema.return_value = []
 
     # Buggy code with unclosed parenthesis
-    broken_code = "def calculate_total(prices\n    return sum(prices)\nprint(calculate_total([10, 20]))\n"
+    broken_code = (
+        "def calculate_total(prices\n    return sum(prices)\nprint(calculate_total([10, 20]))\n"
+    )
     fixed_code = "def calculate_total(prices):\n    return sum(prices)\nprint('Total is:', calculate_total([10, 20]))\n"
 
     # Turn 1: Create buggy file
@@ -96,9 +98,9 @@ def demo_syntax_error_correction():
             ToolCallRequest(
                 id="call_syn_create",
                 tool_name="create_file",
-                arguments={"filename": "broken_syntax.py", "content": broken_code}
+                arguments={"filename": "broken_syntax.py", "content": broken_code},
             )
-        ]
+        ],
     )
     # Turn 2: Run script (will fail with SyntaxError)
     resp_2 = LLMResponse(
@@ -107,9 +109,9 @@ def demo_syntax_error_correction():
             ToolCallRequest(
                 id="call_syn_exec",
                 tool_name="execute_python",
-                arguments={"filename": "broken_syntax.py"}
+                arguments={"filename": "broken_syntax.py"},
             )
-        ]
+        ],
     )
     # Turn 3: Observe SyntaxError at line 1, patch file
     resp_3 = LLMResponse(
@@ -118,9 +120,14 @@ def demo_syntax_error_correction():
             ToolCallRequest(
                 id="call_syn_fix",
                 tool_name="create_file",
-                arguments={"filename": "broken_syntax.py", "content": fixed_code, "overwrite": True, "approved": True}
+                arguments={
+                    "filename": "broken_syntax.py",
+                    "content": fixed_code,
+                    "overwrite": True,
+                    "approved": True,
+                },
             )
-        ]
+        ],
     )
     # Turn 4: Re-execute fixed code
     resp_4 = LLMResponse(
@@ -129,14 +136,13 @@ def demo_syntax_error_correction():
             ToolCallRequest(
                 id="call_syn_reexec",
                 tool_name="execute_python",
-                arguments={"filename": "broken_syntax.py"}
+                arguments={"filename": "broken_syntax.py"},
             )
-        ]
+        ],
     )
     # Turn 5: Conclude after successful execution
     resp_5 = LLMResponse(
-        content="The syntax error was diagnosed and resolved. Output: Total is: 30.",
-        tool_calls=[]
+        content="The syntax error was diagnosed and resolved. Output: Total is: 30.", tool_calls=[]
     )
 
     mock_llm.chat.side_effect = [resp_1, resp_2, resp_3, resp_4, resp_5]
@@ -151,7 +157,9 @@ def demo_syntax_error_correction():
     for i, ex in enumerate(result.execution_history, 1):
         if not ex["success"]:
             diag = ex["diagnostics"]
-            print(f"  Attempt {i}: FAILED - [{diag['category'].upper()}] {diag['exception_name']} at line {diag['failed_line']}")
+            print(
+                f"  Attempt {i}: FAILED - [{diag['category'].upper()}] {diag['exception_name']} at line {diag['failed_line']}"
+            )
             print(f"             Suggestion: {diag['actionable_suggestion']}")
         else:
             print(f"  Attempt {i}: PASSED - Output: {ex['stdout'].strip()}")
@@ -188,9 +196,9 @@ def demo_runtime_error_correction():
             ToolCallRequest(
                 id="call_rt_create",
                 tool_name="create_file",
-                arguments={"filename": "list_bounds.py", "content": buggy_code}
+                arguments={"filename": "list_bounds.py", "content": buggy_code},
             )
-        ]
+        ],
     )
     # Turn 2: Run script (will fail with IndexError)
     resp_2 = LLMResponse(
@@ -199,9 +207,9 @@ def demo_runtime_error_correction():
             ToolCallRequest(
                 id="call_rt_exec",
                 tool_name="execute_python",
-                arguments={"filename": "list_bounds.py"}
+                arguments={"filename": "list_bounds.py"},
             )
-        ]
+        ],
     )
     # Turn 3: Observe IndexError, update file
     resp_3 = LLMResponse(
@@ -210,9 +218,14 @@ def demo_runtime_error_correction():
             ToolCallRequest(
                 id="call_rt_fix",
                 tool_name="create_file",
-                arguments={"filename": "list_bounds.py", "content": fixed_code, "overwrite": True, "approved": True}
+                arguments={
+                    "filename": "list_bounds.py",
+                    "content": fixed_code,
+                    "overwrite": True,
+                    "approved": True,
+                },
             )
-        ]
+        ],
     )
     # Turn 4: Re-execute fixed code
     resp_4 = LLMResponse(
@@ -221,14 +234,13 @@ def demo_runtime_error_correction():
             ToolCallRequest(
                 id="call_rt_reexec",
                 tool_name="execute_python",
-                arguments={"filename": "list_bounds.py"}
+                arguments={"filename": "list_bounds.py"},
             )
-        ]
+        ],
     )
     # Turn 5: Conclude after verified output
     resp_5 = LLMResponse(
-        content="The IndexError was resolved. Output: Item at index 1 is: banana.",
-        tool_calls=[]
+        content="The IndexError was resolved. Output: Item at index 1 is: banana.", tool_calls=[]
     )
 
     mock_llm.chat.side_effect = [resp_1, resp_2, resp_3, resp_4, resp_5]
@@ -243,7 +255,9 @@ def demo_runtime_error_correction():
     for i, ex in enumerate(result.execution_history, 1):
         if not ex["success"]:
             diag = ex["diagnostics"]
-            print(f"  Attempt {i}: FAILED - [{diag['category'].upper()}] {diag['exception_name']} at line {diag['failed_line']}")
+            print(
+                f"  Attempt {i}: FAILED - [{diag['category'].upper()}] {diag['exception_name']} at line {diag['failed_line']}"
+            )
             print(f"             Suggestion: {diag['actionable_suggestion']}")
         else:
             print(f"  Attempt {i}: PASSED - Output: {ex['stdout'].strip()}")

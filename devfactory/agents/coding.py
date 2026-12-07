@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from agent.agent import AgentResult
+from agent.llm_client import DailyQuotaExceededError
 from config import DEFAULT_MODEL, load_config
 from devfactory.agents.base import (
     AgentContext,
@@ -26,7 +27,10 @@ from devfactory.agents.base import (
     collect_tool_calls_from_history,
     compute_honest_duration,
     merge_tool_counts,
+    resolve_project_idea,
+    resolve_provider_label,
     safe_metric_int,
+    sync_llm_client_model,
 )
 from devfactory.artifacts.models import AgentOutcome
 from devfactory.artifacts.store import ArtifactStore
@@ -48,13 +52,19 @@ class DeveloperAgent(BaseAgent):
             name="DeveloperAgent",
             system_prompt_path="devfactory/prompts/developer.md",
             allowed_tools=[
-                "create_file", "edit_file", "read_file",
-                "list_files", "search_files", "execute_python", "run_shell"
+                "create_file",
+                "append_file",
+                "edit_file",
+                "read_file",
+                "list_files",
+                "search_files",
+                "execute_python",
+                "run_shell",
             ],
             writable_dirs=["src"],
             model=DEFAULT_MODEL,
             max_iterations=10,
-            max_history_messages=10
+            max_history_messages=10,
         )
         super().__init__(spec or default_spec)
 
@@ -76,6 +86,8 @@ class DeveloperAgent(BaseAgent):
             if stem in {"main", "app"} or stem.startswith(("main_", "app_")):
                 return 9999
             base_idx = 5000
+
+
             for idx, mod in enumerate(modules):
                 m_clean = mod.lower()
                 if stem == m_clean or stem.startswith(m_clean) or m_clean in stem:
@@ -95,13 +107,20 @@ class DeveloperAgent(BaseAgent):
         manifest: dict[str, Any],
         design_md: str,
         implemented_files: list[str],
-        project_dir: Path
+        project_dir: Path,
+        project_idea: str = "",
+        requirements_summary: str = "",
     ) -> str:
         """
         Build a concise prompt context for a single file to keep token usage small.
         """
         stem = Path(target_file).stem
-        context_lines = [f"Target File: {target_file}"]
+        context_lines: list[str] = []
+        if project_idea:
+            context_lines.append(f"Project Idea: {project_idea}")
+        if requirements_summary:
+            context_lines.append(f"Requirements Summary: {requirements_summary}")
+        context_lines.append(f"Target File: {target_file}")
         manifest_src = [
             str(f).replace("\\", "/").removesuffix(".py").replace("/", ".")
             for f in manifest.get("files", [])
@@ -116,7 +135,9 @@ class DeveloperAgent(BaseAgent):
         # Endpoints & data models relevant
         data_models = manifest.get("data_models", [])
         if data_models:
-            context_lines.append(f"Data Models Defined in Architecture: {'; '.join(data_models[:6])}")
+            context_lines.append(
+                f"Data Models Defined in Architecture: {'; '.join(data_models[:6])}"
+            )
 
         endpoints = manifest.get("endpoints", [])
         stem_lower = stem.lower()
@@ -128,7 +149,8 @@ class DeveloperAgent(BaseAgent):
                 # Match endpoints by module stem (ignoring generic router prefixes like routers_)
                 noun = stem_lower.replace("routers_", "").replace("router_", "")
                 relevant_endpoints = [
-                    ep for ep in endpoints
+                    ep
+                    for ep in endpoints
                     if stem_lower in ep.lower() or (noun and noun in ep.lower())
                 ]
                 shown = relevant_endpoints if relevant_endpoints else endpoints
@@ -163,16 +185,30 @@ class DeveloperAgent(BaseAgent):
                     f"CRITICAL FOR {target_file}: You MUST include ALL of these router modules via app.include_router(...): {router_modules}"
                 )
 
+        if design_md and design_md.strip():
+            context_lines.append(f"Architecture Design Notes:\n{design_md.strip()[:1200]}")
+
         return "\n".join(context_lines)
 
     def _verify_file(self, target_file: str, project_dir: Path) -> tuple[bool, str | None]:
         """
         Compile (py_compile), disallow forbidden imports (jose/python-jose),
-        and run a quick import check on the newly implemented file.
+        and run a quick import check on Python files (or validate non-empty/JSON for supporting assets).
         """
         full_path = project_dir / target_file
         if not full_path.exists():
             return False, f"File '{target_file}' was not created on disk."
+
+        if full_path.suffix.lower() != ".py":
+            text = full_path.read_text(encoding="utf-8", errors="replace")
+            if not text.strip():
+                return False, f"Supporting file '{target_file}' is empty."
+            if full_path.suffix.lower() == ".json":
+                try:
+                    json.loads(text)
+                except json.JSONDecodeError as exc:
+                    return False, f"Invalid JSON in '{target_file}': {exc}"
+            return True, None
 
         # 1. py_compile check
         try:
@@ -180,22 +216,108 @@ class DeveloperAgent(BaseAgent):
         except (py_compile.PyCompileError, SyntaxError) as exc:
             return False, f"py_compile SyntaxError: {exc}"
 
-        # 1b. Reject disallowed python-jose imports immediately during per-file verification
+        # 1b. Reject disallowed python-jose imports & placeholder function stubs during per-file verification
         try:
-            tree = ast.parse(full_path.read_text(encoding="utf-8", errors="replace"), filename=str(full_path))
+            tree = ast.parse(
+                full_path.read_text(encoding="utf-8", errors="replace"), filename=str(full_path)
+            )
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         if alias.name.split(".")[0].lower() == "jose":
-                            return False, "Disallowed import 'jose' (python-jose). Use PyJWT ('import jwt') instead."
+                            return (
+                                False,
+                                "Disallowed import 'jose' (python-jose). Use PyJWT ('import jwt') instead.",
+                            )
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                     if node.module.split(".")[0].lower() == "jose":
-                        return False, "Disallowed import 'from jose ...' (python-jose). Use PyJWT ('import jwt') instead."
+                        return (
+                            False,
+                            "Disallowed import 'from jose ...' (python-jose). Use PyJWT ('import jwt') instead.",
+                        )
+                elif (
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and full_path.name != "__init__.py"
+                ):
+                    # Ignore intentionally empty abstract/protocol methods decorated with @abstractmethod
+                    is_abstract = any(
+                        (isinstance(d, ast.Name) and d.id == "abstractmethod")
+                        or (isinstance(d, ast.Attribute) and d.attr == "abstractmethod")
+                        for d in node.decorator_list
+                    )
+                    if is_abstract:
+                        continue
+                    stmts = list(node.body)
+                    if (
+                        stmts
+                        and isinstance(stmts[0], ast.Expr)
+                        and isinstance(stmts[0].value, ast.Constant)
+                        and isinstance(stmts[0].value.value, str)
+                    ):
+                        stmts = stmts[1:]
+                    if len(stmts) == 1:
+                        only = stmts[0]
+                        if isinstance(only, ast.Pass):
+                            return (
+                                False,
+                                f"Placeholder implementation detected in '{target_file}': "
+                                f"function '{node.name}' only contains 'pass'. Implement full logic.",
+                            )
+                        if (
+                            isinstance(only, ast.Expr)
+                            and isinstance(only.value, ast.Constant)
+                            and only.value.value is Ellipsis
+                        ):
+                            return (
+                                False,
+                                f"Placeholder implementation detected in '{target_file}': "
+                                f"function '{node.name}' only contains '...'. Implement full logic.",
+                            )
+                        if isinstance(only, ast.Raise) and isinstance(only.exc, ast.Call):
+                            exc_fn = only.exc.func
+                            if isinstance(exc_fn, ast.Name) and exc_fn.id == "NotImplementedError":
+                                return (
+                                    False,
+                                    f"Placeholder implementation detected in '{target_file}': "
+                                    f"function '{node.name}' raises NotImplementedError.",
+                                )
+                    if (
+                        stmts
+                        and isinstance(stmts[-1], ast.Expr)
+                        and isinstance(stmts[-1].value, ast.Name)
+                    ):
+                        return (
+                            False,
+                            f"Truncated implementation detected in '{target_file}': "
+                            f"function '{node.name}' ends with bare identifier '{stmts[-1].value.id}'.",
+                        )
+            if full_path.name not in {"__init__.py", "config.py", "constants.py", "settings.py"}:
+                has_defs = any(
+                    isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    for n in tree.body
+                )
+                if not has_defs and not self._is_valid_fastapi_entrypoint(tree):
+                    return (
+                        False,
+                        f"Incomplete module '{target_file}': defines no functions or classes.",
+                    )
+            if (
+                tree.body
+                and isinstance(tree.body[-1], ast.Expr)
+                and isinstance(tree.body[-1].value, ast.Name)
+            ):
+                return (
+                    False,
+                    f"Truncated implementation detected in '{target_file}': "
+                    f"module ends with bare identifier '{tree.body[-1].value.id}'.",
+                )
         except SyntaxError:
             pass
 
         # 2. Quick import check
         stem = full_path.stem
+        rel_norm = target_file.replace("\\", "/").removesuffix(".py")
+        dotted_mod = rel_norm.replace("/", ".")
         proj_abs = str(project_dir.resolve())
         src_abs = str((project_dir / "src").resolve())
         import_cmd = (
@@ -203,9 +325,9 @@ class DeveloperAgent(BaseAgent):
             f"sys.path.insert(0, r'{proj_abs}')\n"
             f"sys.path.insert(0, r'{src_abs}')\n"
             f"try:\n"
-            f"    import src.{stem}\n"
+            f"    __import__('{dotted_mod}')\n"
             f"except ImportError:\n"
-            f"    import {stem}\n"
+            f"    __import__('{stem}')\n"
         )
         try:
             proc = subprocess.run(
@@ -213,12 +335,14 @@ class DeveloperAgent(BaseAgent):
                 cwd=str(project_dir),
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
             )
             if proc.returncode != 0:
                 err_text = proc.stderr.strip() or proc.stdout.strip()
                 # If error is due to missing external runtime dependency (e.g. fastapi, pydantic), that's acceptable in sandbox
-                if "No module named" in err_text and not any(f.stem in err_text for f in (project_dir / "src").glob("*.py")):
+                if "No module named" in err_text and not any(
+                    f.stem in err_text for f in (project_dir / "src").glob("*.py")
+                ):
                     return True, None
                 return False, f"Import check failed: {err_text}"
         except subprocess.TimeoutExpired:
@@ -227,6 +351,49 @@ class DeveloperAgent(BaseAgent):
             return False, f"Import check execution error: {exc}"
 
         return True, None
+
+    @staticmethod
+    def _is_valid_fastapi_entrypoint(tree: ast.Module) -> bool:
+        """Accept module-level FastAPI app wiring (`app = FastAPI(...)` + `app.include_router(...)`)."""
+        fastapi_vars: set[str] = set()
+        for node in tree.body:
+            target_id: str | None = None
+            call_node: ast.AST | None = None
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                target_id = node.targets[0].id
+                call_node = node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                target_id = node.target.id
+                call_node = node.value
+
+            if target_id and isinstance(call_node, ast.Call):
+                fn = call_node.func
+                is_fastapi_ctor = (
+                    (isinstance(fn, ast.Name) and fn.id == "FastAPI")
+                    or (isinstance(fn, ast.Attribute) and fn.attr == "FastAPI")
+                )
+                if is_fastapi_ctor:
+                    fastapi_vars.add(target_id)
+
+        if not fastapi_vars:
+            return False
+
+        for node in tree.body:
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                call = node.value
+                if (
+                    isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id in fastapi_vars
+                    and call.func.attr == "include_router"
+                    and bool(call.args or call.keywords)
+                ):
+                    return True
+        return False
 
     def run(self, ctx: Union[AgentContext, dict[str, Any]]) -> AgentOutcome:
         """
@@ -242,10 +409,16 @@ class DeveloperAgent(BaseAgent):
                 event_logger=ctx.get("event_logger"),
                 config=ctx.get("config"),
                 llm_client=ctx.get("llm_client"),
-                state=ctx.get("state", {})
+                state=ctx.get("state", {}),
+                project_idea=ctx.get("project_idea")
+                or (ctx.get("state", {}) or {}).get("project_idea", ""),
             )
         else:
             context = ctx
+
+        project_idea = resolve_project_idea(context)
+        if project_idea and not context.project_idea:
+            context.project_idea = project_idea
 
         # Check for manifest.json
         manifest_path = context.store.artifacts_dir / "manifest.json"
@@ -256,6 +429,32 @@ class DeveloperAgent(BaseAgent):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         design_path = context.store.artifacts_dir / "design.md"
         design_md = design_path.read_text(encoding="utf-8") if design_path.exists() else ""
+        req_path = context.store.artifacts_dir / "requirements.json"
+        req_summary = ""
+        if req_path.exists():
+            try:
+                rdata = json.loads(req_path.read_text(encoding="utf-8"))
+                if isinstance(rdata, dict):
+                    ritems = list(rdata.get("requirements", []) or []) + list(
+                        rdata.get("non_functional_requirements", []) or []
+                    )
+                    req_parts = [
+                        f"{r.get('id', '')} ({r.get('title', '')})"
+                        for r in ritems[:10]
+                        if isinstance(r, dict)
+                    ]
+                    constraints = [
+                        str(c).strip() for c in (rdata.get("constraints", []) or []) if str(c).strip()
+                    ]
+                    req_summary = "; ".join(req_parts)
+                    if constraints:
+                        req_summary = (
+                            f"{req_summary} | Constraints: {'; '.join(constraints[:5])}"
+                            if req_summary
+                            else f"Constraints: {'; '.join(constraints[:5])}"
+                        )
+            except Exception:
+                req_summary = ""
 
         # Prepare workspace & copy ruff.toml
         project_dir = context.store.project_dir
@@ -278,10 +477,11 @@ class DeveloperAgent(BaseAgent):
             max_iterations=self.spec.max_iterations,
             max_history_messages=self.spec.max_history_messages,
             max_tool_output_chars=8000,
-            require_user_approval=False
+            require_user_approval=False,
         )
 
         scoped_registry = self.build_scoped_registry(agent_config)
+        sync_llm_client_model(context.llm_client, self.spec.model)
         system_prompt = self.spec.load_system_prompt(project_root=agent_config.project_root)
 
         total_prompt_tokens = 0
@@ -300,13 +500,19 @@ class DeveloperAgent(BaseAgent):
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="developer_start",
-                details={"files_to_implement": ordered_files}
+                details={
+                    "provider": resolve_provider_label(context.llm_client),
+                    "model": self.spec.model,
+                    "files_to_implement": ordered_files,
+                },
             )
 
-        # Only reuse existing files when explicitly allowed via reuse_existing=True
-        # (for example `scripts/run_step4_live.py --reuse-existing`).  Every
-        # `factory.py run` starts in a new directory with reuse_existing=False.
-        reuse_existing = context.state.get("reuse_existing", False)
+        # Reuse existing verified files ONLY when explicitly requested (reuse_existing=True)
+        # or when resuming an interrupted/quota-paused development stage (resume_partial_files=True).
+        reuse_existing = bool(
+            context.state.get("reuse_existing", False)
+            or context.state.get("resume_partial_files", False)
+        )
 
         try:
             for target_file in ordered_files:
@@ -331,15 +537,21 @@ class DeveloperAgent(BaseAgent):
                     manifest=manifest,
                     design_md=design_md,
                     implemented_files=implemented_files,
-                    project_dir=project_dir
+                    project_dir=project_dir,
+                    project_idea=project_idea,
+                    requirements_summary=req_summary,
                 )
 
-                overwrite_hint = " Set overwrite=True because this file already exists." if (project_dir / target_file).exists() else ""
+                overwrite_hint = (
+                    " Set overwrite=True because this file already exists."
+                    if (project_dir / target_file).exists()
+                    else ""
+                )
                 file_task = (
                     f"Implement source module '{target_file}' according to the architecture.\n\n"
                     f"{file_ctx_str}\n\n"
                     f"Requirements:\n"
-                    f"1. DIRECT ACTION: On your very first turn, call 'create_file' with filename='{target_file}' and provide the full Python code.{overwrite_hint} Do NOT list files or read files; all context and definitions are provided above.\n"
+                    f"1. DIRECT ACTION: On your very first turn, call 'create_file' with filename='{target_file}' and valid Python code.{overwrite_hint} For large modules (> ~80 lines), create the imports, models, and core helpers first with 'create_file' and add remaining functions/routes in bounded chunks using 'append_file' so tool arguments stay well within JSON limits. Do NOT list files or read files; all context and definitions are provided above.\n"
                     f"2. Write clean, complete code with type annotations and docstrings. No placeholder 'pass'.\n"
                     f"3. Ensure the file compiles without syntax errors."
                 )
@@ -349,7 +561,7 @@ class DeveloperAgent(BaseAgent):
                     config=agent_config,
                     registry=scoped_registry,
                     llm_client=context.llm_client,
-                    auto_approve=True
+                    auto_approve=True,
                 )
 
                 if context.event_logger:
@@ -357,7 +569,7 @@ class DeveloperAgent(BaseAgent):
                         stage=context.stage,
                         agent=self.spec.name,
                         event_type="file_start",
-                        details={"file": target_file}
+                        details={"file": target_file},
                     )
 
                 f_start = time.perf_counter()
@@ -373,7 +585,9 @@ class DeveloperAgent(BaseAgent):
                 except Exception as file_exc:
                     if file_agent.state is not None:
                         st_p = safe_metric_int(getattr(file_agent.state, "total_prompt_tokens", 0))
-                        st_c = safe_metric_int(getattr(file_agent.state, "total_completion_tokens", 0))
+                        st_c = safe_metric_int(
+                            getattr(file_agent.state, "total_completion_tokens", 0)
+                        )
                         st_t = safe_metric_int(getattr(file_agent.state, "total_tokens", 0))
                         if st_t == 0 and (st_p + st_c) > 0:
                             st_t = st_p + st_c
@@ -417,13 +631,15 @@ class DeveloperAgent(BaseAgent):
                             stage=context.stage,
                             agent=self.spec.name,
                             event_type="compile_failure",
-                            details={"file": target_file, "error": verify_err}
+                            details={"file": target_file, "error": verify_err},
                         )
 
                     current_code = ""
                     target_path = project_dir / target_file
                     if target_path.exists():
-                        current_code = target_path.read_text(encoding="utf-8", errors="replace")[:6000]
+                        current_code = target_path.read_text(encoding="utf-8", errors="replace")[
+                            :6000
+                        ]
                     code_section = (
                         f"\nCurrent contents of '{target_file}':\n```python\n{current_code}\n```\n"
                         if current_code
@@ -437,7 +653,38 @@ class DeveloperAgent(BaseAgent):
                         f"or 'edit_file' with the complete, corrected Python code so that it compiles and imports cleanly. "
                         f"Do NOT call list_files or read_file — the current code is already shown above."
                     )
-                    fix_res = file_agent.run(fix_prompt, max_iterations=6)
+                    try:
+                        fix_res = file_agent.run(fix_prompt, max_iterations=6)
+                    except DailyQuotaExceededError as fix_exc:
+                        total_prompt_tokens += f_prompt_tokens
+                        total_completion_tokens += f_completion_tokens
+                        total_tokens += f_tokens
+                        total_iterations += f_iters
+                        total_tool_calls += f_tool_calls
+                        if file_agent.state is not None:
+                            st_p = safe_metric_int(
+                                getattr(file_agent.state, "total_prompt_tokens", 0)
+                            )
+                            st_c = safe_metric_int(
+                                getattr(file_agent.state, "total_completion_tokens", 0)
+                            )
+                            st_t = safe_metric_int(getattr(file_agent.state, "total_tokens", 0))
+                            if st_t == 0 and (st_p + st_c) > 0:
+                                st_t = st_p + st_c
+                            st_it = safe_metric_int(
+                                getattr(file_agent.state, "current_iteration", 0)
+                            )
+                            st_tc = safe_metric_int(getattr(file_agent.state, "tool_calls", 0))
+                            st_by_tool = dict(
+                                getattr(file_agent.state, "tool_calls_by_tool", {}) or {}
+                            )
+                            total_prompt_tokens += st_p
+                            total_completion_tokens += st_c
+                            total_tokens += st_t
+                            total_iterations += st_it
+                            total_tool_calls += st_tc
+                            merge_tool_counts(tool_calls_by_tool, st_by_tool)
+                        raise fix_exc
                     fp_tok = safe_metric_int(getattr(fix_res, "total_prompt_tokens", 0))
                     fc_tok = safe_metric_int(getattr(fix_res, "total_completion_tokens", 0))
                     ft_tok = safe_metric_int(getattr(fix_res, "total_tokens", 0))
@@ -472,7 +719,7 @@ class DeveloperAgent(BaseAgent):
                     "tool_calls": f_tool_calls,
                     "duration": f_duration,
                     "verified": is_ok,
-                    "error": verify_err
+                    "error": verify_err,
                 }
 
                 if context.event_logger:
@@ -489,8 +736,8 @@ class DeveloperAgent(BaseAgent):
                             "tokens": f_tokens,
                             "tool_calls": f_tool_calls,
                             "duration": f_duration,
-                            "error": verify_err
-                        }
+                            "error": verify_err,
+                        },
                     )
         except Exception as exc:
             partial_duration = compute_honest_duration(start_time, total_tokens)
@@ -521,7 +768,7 @@ class DeveloperAgent(BaseAgent):
                         "tool_calls_by_tool": dict(tool_calls_by_tool),
                         "duration": partial_duration,
                         "error": str(exc),
-                    }
+                    },
                 )
             raise
 
@@ -557,14 +804,20 @@ class DeveloperAgent(BaseAgent):
         )
         duration = compute_honest_duration(start_time, total_tokens)
 
-        overall_success = g3.passed and all(m.get("verified", False) for m in per_file_metrics.values())
+        unverified_files = [f for f, m in per_file_metrics.items() if not m.get("verified", False)]
+        overall_success = g3.passed and not unverified_files
+        outcome_error = None
+        if not g3.passed:
+            outcome_error = g3.message
+        elif unverified_files:
+            outcome_error = f"Source verification failed for file(s): {unverified_files}"
 
         if context.event_logger:
             context.event_logger.log(
                 stage=context.stage,
                 agent=self.spec.name,
                 event_type="gate_g3_evaluation",
-                details=g3.to_dict()
+                details=g3.to_dict(),
             )
             context.event_logger.log(
                 stage=context.stage,
@@ -580,8 +833,8 @@ class DeveloperAgent(BaseAgent):
                     "tool_calls": total_tool_calls,
                     "tool_calls_by_tool": dict(tool_calls_by_tool),
                     "duration": duration,
-                    "error": g3.message if not g3.passed else None,
-                }
+                    "error": outcome_error,
+                },
             )
 
         return AgentOutcome(
@@ -591,7 +844,7 @@ class DeveloperAgent(BaseAgent):
                 "requirements_file": str(req_path),
                 "requirements": req_packages,
                 "disallowed_imports": disallowed_imports,
-                "gate_g3": g3.to_dict()
+                "gate_g3": g3.to_dict(),
             },
             tokens=total_tokens,
             prompt_tokens=total_prompt_tokens,
@@ -601,8 +854,8 @@ class DeveloperAgent(BaseAgent):
             tool_calls=total_tool_calls,
             tool_calls_by_tool=dict(tool_calls_by_tool),
             duration=duration,
-            error=g3.message if not g3.passed else None,
-            per_file_metrics=per_file_metrics
+            error=outcome_error,
+            per_file_metrics=per_file_metrics,
         )
 
 
@@ -612,13 +865,19 @@ def create_developer_agent(model: str = DEFAULT_MODEL) -> DeveloperAgent:
         name="DeveloperAgent",
         system_prompt_path="devfactory/prompts/developer.md",
         allowed_tools=[
-            "create_file", "edit_file", "read_file",
-            "list_files", "search_files", "execute_python", "run_shell"
+            "create_file",
+            "append_file",
+            "edit_file",
+            "read_file",
+            "list_files",
+            "search_files",
+            "execute_python",
+            "run_shell",
         ],
         writable_dirs=["src"],
         model=model,
         max_iterations=10,
-        max_history_messages=10
+        max_history_messages=10,
     )
     return DeveloperAgent(spec)
 

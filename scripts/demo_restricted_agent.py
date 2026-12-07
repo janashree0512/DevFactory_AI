@@ -30,7 +30,7 @@ def main():
             workspace_dir=workspace,
             project_root=Path(tmp_dir),
             max_tool_output_chars=4000,
-            max_history_messages=30
+            max_history_messages=30,
         )
 
         agent = create_requirements_agent()
@@ -50,20 +50,18 @@ def main():
         # 2. Probe path escape: write outside writable_dirs (e.g., to src/app.py)
         print("\n[Probe 2] Attempting to write file outside writable_dirs ('src/app.py')...")
         res_write_blocked = scoped_registry.dispatch(
-            "create_file",
-            filename="src/app.py",
-            content="print('Attacker code')"
+            "create_file", filename="src/app.py", content="print('Attacker code')"
         )
         print(f"Result Success: {res_write_blocked.get('success')}")
         print(f"Error Message : {res_write_blocked.get('error')}")
         print(f"File Exists?  : {(workspace / 'src' / 'app.py').exists()}")
 
         # 3. Permitted write inside designated writable_dir ('docs/requirements.json')
-        print("\n[Probe 3] Attempting to write file inside writable_dirs ('docs/requirements.json')...")
+        print(
+            "\n[Probe 3] Attempting to write file inside writable_dirs ('docs/requirements.json')..."
+        )
         res_write_ok = scoped_registry.dispatch(
-            "create_file",
-            filename="docs/requirements.json",
-            content='{"project_name": "DemoApp"}'
+            "create_file", filename="docs/requirements.json", content='{"project_name": "DemoApp"}'
         )
         print(f"Result Success: {res_write_ok.get('success')}")
         print(f"Error Message : {res_write_ok.get('error')}")
@@ -72,6 +70,7 @@ def main():
         print("\n" + "=" * 70)
         print("DEMO COMPLETE: Least-privilege sandbox enforced successfully.")
         print("=" * 70)
+
 
 if __name__ == "__main__":
     main()

@@ -50,7 +50,11 @@ def main() -> None:
     print("=" * 80)
 
     cfg = load_config(strict_api_key=True)
-    masked_key = cfg.groq_api_key[:7] + "..." + cfg.groq_api_key[-4:] if len(cfg.groq_api_key) > 11 else "gsk_...xxxx"
+    masked_key = (
+        cfg.groq_api_key[:7] + "..." + cfg.groq_api_key[-4:]
+        if len(cfg.groq_api_key) > 11
+        else "gsk_...xxxx"
+    )
     print(f"Loaded config: Model={cfg.model_name}, API Key={masked_key}")
 
     run_id = "run_library_api"
@@ -86,7 +90,9 @@ def main() -> None:
 
     print("\n--- Per-File Metrics ---")
     for fpath, metrics in outcome.per_file_metrics.items():
-        print(f"  {fpath}: verified={metrics.get('verified')}, iters={metrics.get('iterations')}, tokens={metrics.get('tokens')}")
+        print(
+            f"  {fpath}: verified={metrics.get('verified')}, iters={metrics.get('iterations')}, tokens={metrics.get('tokens')}"
+        )
 
     print("\n--- Generated Project Tree (runs/run_library_api/project/src) ---")
     project_src = store.project_dir / "src"

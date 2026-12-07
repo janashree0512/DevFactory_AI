@@ -46,7 +46,9 @@ VALID_REQUIREMENTS = {
             "title": "List books",
             "description": "Users can list all books",
             "priority": "P0",
-            "acceptance_criteria": ["Given books exist, when GET /books is called, then return 200 OK"],
+            "acceptance_criteria": [
+                "Given books exist, when GET /books is called, then return 200 OK"
+            ],
         }
     ],
     "non_functional_requirements": [],
@@ -141,9 +143,7 @@ def _write_valid_requirements(store: ArtifactStore) -> None:
 
 
 def _write_valid_manifest(store: ArtifactStore) -> None:
-    (store.artifacts_dir / "manifest.json").write_text(
-        json.dumps(VALID_MANIFEST), encoding="utf-8"
-    )
+    (store.artifacts_dir / "manifest.json").write_text(json.dumps(VALID_MANIFEST), encoding="utf-8")
     (store.artifacts_dir / "design.md").write_text(
         "# Design\n\nModular REST API.\n", encoding="utf-8"
     )
@@ -163,7 +163,7 @@ def _write_valid_src(store: ArtifactStore) -> None:
         "from src.models import Book\n\n\n"
         "def test_r001_list_books():\n"
         '    """[R-001] Verify Book model instantiates cleanly."""\n'
-        '    book = Book()\n'
+        "    book = Book()\n"
         '    assert book.__class__.__name__ == "Book"\n',
         encoding="utf-8",
     )
@@ -179,9 +179,7 @@ def _write_valid_review(store: ArtifactStore, report: dict | None = None) -> Non
     (store.artifacts_dir / "review.json").write_text(
         json.dumps(report or VALID_REVIEW_REPORT), encoding="utf-8"
     )
-    (store.artifacts_dir / "review.md").write_text(
-        "# Review\n\nClean review.\n", encoding="utf-8"
-    )
+    (store.artifacts_dir / "review.md").write_text("# Review\n\nClean review.\n", encoding="utf-8")
 
 
 def _write_valid_docs(store: ArtifactStore) -> None:
@@ -210,6 +208,7 @@ def _build_pipeline(run_id, store, el, **kwargs) -> FactoryPipeline:
 # ===========================================================================
 # T1 - All 7 stages happy path through REAL stage runners
 # ===========================================================================
+
 
 class TestHappyPath:
     """Every stage runner executes cleanly, evaluates real gates, and persists state.json."""
@@ -312,7 +311,9 @@ class TestHappyPath:
         assert final_state.status == "completed"
         assert final_state.total_tokens == 0
         for stg in ("requirements", "design", "development", "testing", "review", "documentation"):
-            assert final_state.stages[stg].agent_invoked is True, f"{stg} should be agent_invoked=True even with tokens=0"
+            assert final_state.stages[stg].agent_invoked is True, (
+                f"{stg} should be agent_invoked=True even with tokens=0"
+            )
             assert final_state.stages[stg].reused is False
 
         # Debugging took the skipped code path -> False
@@ -383,6 +384,7 @@ class TestHappyPath:
             def run_fn(*a, **kw):
                 call_order.append(label)
                 return _make_outcome(tokens=tokens, artifacts=artifacts)
+
             return run_fn
 
         with (
@@ -397,19 +399,29 @@ class TestHappyPath:
             mr.return_value.run.side_effect = track("requirements")
             md.return_value.run.side_effect = track("design")
             mdev.return_value.run.side_effect = track("development")
-            mtst.return_value.run.side_effect = track("testing", artifacts={"test_report": PASSING_TEST_REPORT})
+            mtst.return_value.run.side_effect = track(
+                "testing", artifacts={"test_report": PASSING_TEST_REPORT}
+            )
             mrev.return_value.run.side_effect = track("review", tokens=0)
             mdoc.return_value.run.side_effect = track("documentation", tokens=0)
 
             pipeline = _build_pipeline(run_id, store, el)
             pipeline.run()
 
-        assert call_order == ["requirements", "design", "development", "testing", "review", "documentation"]
+        assert call_order == [
+            "requirements",
+            "design",
+            "development",
+            "testing",
+            "review",
+            "documentation",
+        ]
 
 
 # ===========================================================================
 # T2 - G3 failure stops pipeline
 # ===========================================================================
+
 
 class TestG3Failure:
     """Development gate G3 failure halts pipeline cleanly and records tokens spent."""
@@ -472,6 +484,7 @@ class TestG3Failure:
 # T3 - G4 failure after 3 cycles (and cycle-2 recovery)
 # ===========================================================================
 
+
 class TestG4DebuggingLoop:
     """Testing failure triggers up to 3 Debugger -> Tester cycles."""
 
@@ -509,7 +522,9 @@ class TestG4DebuggingLoop:
         assert final_state.stages["debugging"].agent_invoked is True
         assert final_state.stages["debugging"].tokens == 3 * (60 + 40)
         assert mdbg.return_value.run.call_count == 3
-        assert mtst.return_value.run.call_count == 5  # 1 testing + 1 G4 tester retry + 3 debugging re-runs
+        assert (
+            mtst.return_value.run.call_count == 5
+        )  # 1 testing + 1 G4 tester retry + 3 debugging re-runs
         assert mrev.return_value.run.call_count == 0
 
     def test_debugging_recovers_on_cycle_2(self, tmp_run):
@@ -558,6 +573,7 @@ class TestG4DebuggingLoop:
 # ===========================================================================
 # T4 - G5 critical -> Developer once -> Tester re-run -> pass
 # ===========================================================================
+
 
 class TestG5CriticalFeedbackLoop:
     """Critical review finding triggers Developer once -> Tester re-run -> Reviewer re-check."""
@@ -669,6 +685,7 @@ class TestG5CriticalFeedbackLoop:
 # T5 - Budget stop mid-stage
 # ===========================================================================
 
+
 class TestBudgetStop:
     """Budget limit stops pipeline cleanly between stages or mid-stage inside loops."""
 
@@ -713,12 +730,16 @@ class TestBudgetStop:
             # Debugger blows budget during cycle 1 before Tester re-run
             mdbg.return_value.run.return_value = _make_outcome(tokens=900)
 
-            pipeline = _build_pipeline(run_id, store, el, global_max_tokens=1_000, max_debug_cycles=3)
+            pipeline = _build_pipeline(
+                run_id, store, el, global_max_tokens=1_000, max_debug_cycles=3
+            )
             final_state = pipeline.run()
 
         assert final_state.status == "stopped_budget"
         assert mdbg.return_value.run.call_count == 1
-        assert mtst.return_value.run.call_count == 2  # 1 initial + 1 G4 retry; stopped before debug re-test!
+        assert (
+            mtst.return_value.run.call_count == 2
+        )  # 1 initial + 1 G4 retry; stopped before debug re-test!
 
     def test_budget_stop_mid_review_stage(self, tmp_run):
         run_id, store, el = tmp_run
@@ -754,6 +775,7 @@ class TestBudgetStop:
 # ===========================================================================
 # T6 - Resume after failure
 # ===========================================================================
+
 
 class TestResumeAfterFailure:
     """With --resume, completed stages are marked reused=True, agent_invoked=False."""
@@ -819,6 +841,7 @@ class TestResumeAfterFailure:
 # T7 - Approval reject and non-interactive auto-approve
 # ===========================================================================
 
+
 class TestApprovalGates:
     """Human approval rejection halts pipeline cleanly; non-interactive auto-approves."""
 
@@ -833,7 +856,9 @@ class TestApprovalGates:
             mr.return_value.run.return_value = _make_outcome(tokens=100)
 
             pipeline = _build_pipeline(
-                run_id, store, el,
+                run_id,
+                store,
+                el,
                 approve_stages=True,
                 approval_callback=lambda s, _: "reject" if s == "requirements" else "accept",
             )
@@ -857,7 +882,9 @@ class TestApprovalGates:
             md.return_value.run.return_value = _make_outcome(tokens=100)
 
             pipeline = _build_pipeline(
-                run_id, store, el,
+                run_id,
+                store,
+                el,
                 approve_stages=True,
                 approval_callback=lambda s, _: "reject" if s == "design" else "accept",
             )
@@ -888,7 +915,9 @@ class TestApprovalGates:
             mr.return_value.run.return_value = _make_outcome()
             md.return_value.run.return_value = _make_outcome()
             mdev.return_value.run.return_value = _make_outcome()
-            mtst.return_value.run.return_value = _make_outcome(artifacts={"test_report": PASSING_TEST_REPORT})
+            mtst.return_value.run.return_value = _make_outcome(
+                artifacts={"test_report": PASSING_TEST_REPORT}
+            )
             mrev.return_value.run.return_value = _make_outcome(tokens=0)
             mdoc.return_value.run.return_value = _make_outcome(tokens=0)
 
@@ -904,6 +933,7 @@ class TestApprovalGates:
 # ===========================================================================
 # Transient exception retry + gate failures on requirements/design/docs
 # ===========================================================================
+
 
 class TestRetriesAndRemainingStageFailures:
     """Verify transient API retry behavior and G1/G2/G6 gate failures."""
@@ -926,10 +956,15 @@ class TestRetriesAndRemainingStageFailures:
             patch("devfactory.orchestrator.pipeline.create_documenter_agent") as mdoc,
             patch("devfactory.orchestrator.pipeline.build_traceability_matrix"),
         ):
-            mr.return_value.run.side_effect = [RuntimeError("Transient 429"), _make_outcome(tokens=100)]
+            mr.return_value.run.side_effect = [
+                RuntimeError("Transient 429"),
+                _make_outcome(tokens=100),
+            ]
             md.return_value.run.return_value = _make_outcome(tokens=100)
             mdev.return_value.run.return_value = _make_outcome(tokens=100)
-            mtst.return_value.run.return_value = _make_outcome(artifacts={"test_report": PASSING_TEST_REPORT})
+            mtst.return_value.run.return_value = _make_outcome(
+                artifacts={"test_report": PASSING_TEST_REPORT}
+            )
             mrev.return_value.run.return_value = _make_outcome(tokens=0)
             mdoc.return_value.run.return_value = _make_outcome(tokens=0)
 
@@ -948,7 +983,11 @@ class TestRetriesAndRemainingStageFailures:
             assert s.stages["requirements"].tokens == 25
 
         # 2. G6 fail
-        run_id2, store2, el2 = f"{run_id}_2", ArtifactStore(f"{run_id}_2", base_dir=store.base_dir), EventLogger(f"{run_id}_2", base_dir=store.base_dir)
+        run_id2, store2, el2 = (
+            f"{run_id}_2",
+            ArtifactStore(f"{run_id}_2", base_dir=store.base_dir),
+            EventLogger(f"{run_id}_2", base_dir=store.base_dir),
+        )
         store2.artifacts_dir.mkdir(parents=True, exist_ok=True)
         store2.project_dir.mkdir(parents=True, exist_ok=True)
         _write_valid_requirements(store2)
@@ -969,7 +1008,9 @@ class TestRetriesAndRemainingStageFailures:
             mr.return_value.run.return_value = _make_outcome()
             md.return_value.run.return_value = _make_outcome()
             mdev.return_value.run.return_value = _make_outcome()
-            mtst.return_value.run.return_value = _make_outcome(artifacts={"test_report": PASSING_TEST_REPORT})
+            mtst.return_value.run.return_value = _make_outcome(
+                artifacts={"test_report": PASSING_TEST_REPORT}
+            )
             mrev.return_value.run.return_value = _make_outcome(tokens=0)
             mdoc.return_value.run.return_value = _make_outcome(tokens=0)
 
@@ -982,11 +1023,20 @@ class TestRetriesAndRemainingStageFailures:
 # Single STAGES constant, no phantom stages, and unique run folder per `run`
 # ===========================================================================
 
+
 class TestCanonicalStagesAndUniqueRuns:
     """Single STAGES truth across state/metrics/report/CLI/UI + unique CLI run folder."""
 
     def test_stages_single_source_of_truth(self):
-        expected = ("requirements", "design", "development", "testing", "debugging", "review", "documentation")
+        expected = (
+            "requirements",
+            "design",
+            "development",
+            "testing",
+            "debugging",
+            "review",
+            "documentation",
+        )
         assert STAGES == expected
         assert tuple(STAGE_DISPLAY_META.keys()) == STAGES
 
@@ -994,7 +1044,12 @@ class TestCanonicalStagesAndUniqueRuns:
         run_id, store, el = tmp_run
         # Write events carrying legacy phantom stage names
         el.log(stage="orchestrator", agent="orchestrator", event_type="pipeline_start", details={})
-        el.log(stage="coding", agent="DeveloperAgent", event_type="tool_call", details={"tool": "create_file"})
+        el.log(
+            stage="coding",
+            agent="DeveloperAgent",
+            event_type="tool_call",
+            details={"tool": "create_file"},
+        )
         metrics = collect_run_metrics(run_id, store=store)
         assert tuple(metrics.stages.keys()) == STAGES
         assert "orchestrator" not in metrics.stages
@@ -1024,6 +1079,7 @@ class TestCanonicalStagesAndUniqueRuns:
 # Direct Gate Unit Tests (gates.py >= 85%)
 # ===========================================================================
 
+
 class TestGateUnitCoverage:
     """Comprehensive unit tests covering all gate code paths in gates.py."""
 
@@ -1033,7 +1089,9 @@ class TestGateUnitCoverage:
         assert evaluate_gate_g1(tmp_path).passed is False
         (tmp_path / "requirements.json").write_text(json.dumps({"foo": 1}), encoding="utf-8")
         assert evaluate_gate_g1(tmp_path).passed is False
-        (tmp_path / "requirements.json").write_text(json.dumps(VALID_REQUIREMENTS), encoding="utf-8")
+        (tmp_path / "requirements.json").write_text(
+            json.dumps(VALID_REQUIREMENTS), encoding="utf-8"
+        )
         g1 = evaluate_gate_g1(tmp_path)
         assert g1.passed is True
         assert g1.to_dict()["name"] == "G1"
@@ -1052,8 +1110,13 @@ class TestGateUnitCoverage:
         assert evaluate_gate_g3(tmp_path).passed is False
         (tmp_path / "src" / "bad.py").write_text("def x(:\n pass\n", encoding="utf-8")
         assert evaluate_gate_g3(tmp_path).passed is False
-        (tmp_path / "src" / "bad.py").write_text('"""Good module."""\n\n\ndef ok() -> int:\n    """Return 1."""\n    return 1\n', encoding="utf-8")
-        with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="E501", stderr="")):
+        (tmp_path / "src" / "bad.py").write_text(
+            '"""Good module."""\n\n\ndef ok() -> int:\n    """Return 1."""\n    return 1\n',
+            encoding="utf-8",
+        )
+        with patch(
+            "subprocess.run", return_value=MagicMock(returncode=1, stdout="E501", stderr="")
+        ):
             assert evaluate_gate_g3(tmp_path).passed is False
         with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")):
             assert evaluate_gate_g3(tmp_path).passed is True
@@ -1064,9 +1127,21 @@ class TestGateUnitCoverage:
         bad_file.write_text("{bad", encoding="utf-8")
         assert evaluate_gate_g4(bad_file).passed is False
         assert evaluate_gate_g4("invalid_type").passed is False  # type: ignore[arg-type]
-        assert evaluate_gate_g4(TestReport(total=0, passed=0, failed=0, coverage=80.0)).passed is False
-        assert evaluate_gate_g4(TestReport(total=2, passed=1, failed=1, coverage=80.0, failures=[{"test": "x"}])).passed is False
-        assert evaluate_gate_g4(TestReport(total=2, passed=2, failed=0, coverage=50.0), min_coverage=70.0).passed is False
+        assert (
+            evaluate_gate_g4(TestReport(total=0, passed=0, failed=0, coverage=80.0)).passed is False
+        )
+        assert (
+            evaluate_gate_g4(
+                TestReport(total=2, passed=1, failed=1, coverage=80.0, failures=[{"test": "x"}])
+            ).passed
+            is False
+        )
+        assert (
+            evaluate_gate_g4(
+                TestReport(total=2, passed=2, failed=0, coverage=50.0), min_coverage=70.0
+            ).passed
+            is False
+        )
         assert evaluate_gate_g4(PASSING_TEST_REPORT, min_coverage=70.0).passed is True
         ok_file = tmp_path / "ok.json"
         ok_file.write_text(json.dumps(PASSING_TEST_REPORT), encoding="utf-8")
@@ -1081,13 +1156,17 @@ class TestGateUnitCoverage:
         crit = ReviewReport(
             verdict="fail",
             summary="critical",
-            findings=[ReviewFinding(id="S1", severity="critical", category="security", description="bad")],
+            findings=[
+                ReviewFinding(id="S1", severity="critical", category="security", description="bad")
+            ],
         )
         assert evaluate_gate_g5(crit).passed is False
         maj = ReviewReport(
             verdict="pass",
             summary="major",
-            findings=[ReviewFinding(id="M1", severity="major", category="style", description="warn")],
+            findings=[
+                ReviewFinding(id="M1", severity="major", category="style", description="warn")
+            ],
         )
         assert evaluate_gate_g5(maj).passed is True
         assert evaluate_gate_g5(VALID_REVIEW_REPORT).passed is True
@@ -1151,7 +1230,9 @@ class TestGateUnitCoverage:
         assert state1.stages["design"].status == "paused_quota"
         assert state1.stages["design"].duration > 0.0
         assert state1.total_duration > 0.0
-        assert m_des.return_value.run.call_count == 1  # No pipeline stage retries when auto_fallback=False
+        assert (
+            m_des.return_value.run.call_count == 1
+        )  # No pipeline stage retries when auto_fallback=False
         assert ("design", "paused_quota") in callbacks
         assert (store.artifacts_dir / "requirements.json").exists()
         assert len(list(base_dir.iterdir())) == 1
@@ -1164,7 +1245,9 @@ class TestGateUnitCoverage:
             patch("devfactory.orchestrator.pipeline.create_tester_agent") as m_tst2,
             patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as m_rev2,
             patch("devfactory.orchestrator.pipeline.create_documenter_agent") as m_doc2,
-            patch("devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")),
+            patch(
+                "devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")
+            ),
         ):
             m_des2.return_value.run.return_value = _make_outcome(tokens=150)
             m_dev2.return_value.run.return_value = _make_outcome(tokens=200)
@@ -1215,7 +1298,9 @@ class TestGateUnitCoverage:
             patch("devfactory.orchestrator.pipeline.create_tester_agent") as m_tst,
             patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as m_rev,
             patch("devfactory.orchestrator.pipeline.create_documenter_agent") as m_doc,
-            patch("devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")),
+            patch(
+                "devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")
+            ),
         ):
             m_req.return_value.run.return_value = _make_outcome(tokens=120)
             m_des.return_value.run.side_effect = [
@@ -1341,7 +1426,9 @@ class TestGateUnitCoverage:
 
         report_md = (store.run_dir / "RUN_REPORT.md").read_text(encoding="utf-8")
         assert "Draft (Not Passed)" in report_md
-        assert "| `G2` | Architecture Design & Manifest | `design` | Draft (Not Passed) |" in report_md
+        assert (
+            "| `G2` | Architecture Design & Manifest | `design` | Draft (Not Passed) |" in report_md
+        )
 
         events = [
             json.loads(line)

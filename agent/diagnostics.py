@@ -22,7 +22,10 @@ from typing import Any
 @dataclass
 class DiagnosticReport:
     """Structured analysis of an execution failure."""
-    category: str  # "syntax_error" | "runtime_error" | "timeout" | "assertion_error" | "general_error"
+
+    category: (
+        str  # "syntax_error" | "runtime_error" | "timeout" | "assertion_error" | "general_error"
+    )
     exception_name: str
     exception_message: str
     failed_file: str | None
@@ -38,15 +41,12 @@ class DiagnosticReport:
             "exception_message": self.exception_message,
             "failed_file": self.failed_file,
             "failed_line": self.failed_line,
-            "actionable_suggestion": self.actionable_suggestion
+            "actionable_suggestion": self.actionable_suggestion,
         }
 
 
 def parse_execution_error(
-    stdout: str,
-    stderr: str,
-    exit_code: int | None,
-    timed_out: bool = False
+    stdout: str, stderr: str, exit_code: int | None, timed_out: bool = False
 ) -> DiagnosticReport:
     """
     Parse execution streams to identify and categorize errors.
@@ -64,7 +64,7 @@ def parse_execution_error(
                 "An infinite loop or long-running block was detected. "
                 "Check 'while' or 'for' loop termination conditions, recursion base cases, "
                 "or blocking I/O calls."
-            )
+            ),
         )
 
     clean_stderr = stderr.strip() if stderr else ""
@@ -73,7 +73,7 @@ def parse_execution_error(
     syntax_match = re.search(
         r'File\s+["\']([^"\']+)["\'],\s+line\s+(\d+).*?\n\s*(.*?)\n\s*(\w*(?:SyntaxError|IndentationError|TabError)):\s*(.*)',
         clean_stderr,
-        re.DOTALL
+        re.DOTALL,
     )
     if syntax_match:
         failed_file = syntax_match.group(1)
@@ -92,12 +92,14 @@ def parse_execution_error(
                 f"Syntax issue detected at line {failed_line} in '{failed_file}'. "
                 "Check for missing colons (:), unmatched parentheses/brackets, invalid operators, "
                 "or inconsistent indentation."
-            )
+            ),
         )
 
     # 3. Check for standard Python Runtime Exceptions (Traceback ... Exception: message)
     # Match standard traceback or pytest 'E   Exception: message'
-    exception_match = re.search(r'(?:^|\n)\s*(?:E\s+)?([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)):?\s*(.*)$', clean_stderr)
+    exception_match = re.search(
+        r"(?:^|\n)\s*(?:E\s+)?([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)):?\s*(.*)$", clean_stderr
+    )
     line_match = re.findall(r'File\s+["\']([^"\']+)["\'],\s+line\s+(\d+)', clean_stderr)
 
     failed_file = line_match[-1][0] if line_match else None
@@ -124,7 +126,7 @@ def parse_execution_error(
             failed_file=failed_file,
             failed_line=failed_line,
             traceback_summary=clean_stderr,
-            actionable_suggestion=suggestion
+            actionable_suggestion=suggestion,
         )
 
     # 4. Fallback for non-zero exit codes without standard traceback
@@ -135,11 +137,13 @@ def parse_execution_error(
         failed_file=failed_file,
         failed_line=failed_line,
         traceback_summary=clean_stderr or stdout,
-        actionable_suggestion="Review standard output and exit code for unhandled program conditions."
+        actionable_suggestion="Review standard output and exit code for unhandled program conditions.",
     )
 
 
-def generate_runtime_suggestion(exc_name: str, exc_msg: str, line: int | None, filename: str | None) -> str:
+def generate_runtime_suggestion(
+    exc_name: str, exc_msg: str, line: int | None, filename: str | None
+) -> str:
     """Provide targeted advice based on the Python exception type."""
     loc = f"at line {line}" if line else ""
     if exc_name == "ZeroDivisionError":

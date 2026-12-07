@@ -55,7 +55,9 @@ class TestStageModelRoutingConfig:
         assert STAGE_MODEL_ROUTING["debugging"] == DEFAULT_MODEL
 
     def test_parse_and_apply_stage_overrides(self):
-        overrides = parse_stage_model_overrides("requirements=openai/gpt-oss-120b, invalid=foo, documentation=custom-doc")
+        overrides = parse_stage_model_overrides(
+            "requirements=openai/gpt-oss-120b, invalid=foo, documentation=custom-doc"
+        )
         assert overrides == {
             "requirements": "openai/gpt-oss-120b",
             "documentation": "custom-doc",
@@ -97,7 +99,9 @@ class TestPipelineRoutingAndReport:
             patch("devfactory.orchestrator.pipeline.create_tester_agent") as m_tst,
             patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as m_rev,
             patch("devfactory.orchestrator.pipeline.create_documenter_agent") as m_doc,
-            patch("devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")),
+            patch(
+                "devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")
+            ),
         ):
             m_req.return_value.run.return_value = _make_outcome(tokens=500)
             m_des.return_value.run.return_value = _make_outcome(tokens=600)
@@ -188,7 +192,9 @@ class TestPipelineRoutingAndReport:
             patch("devfactory.orchestrator.pipeline.create_tester_agent") as m_tst2,
             patch("devfactory.orchestrator.pipeline.create_reviewer_agent") as m_rev2,
             patch("devfactory.orchestrator.pipeline.create_documenter_agent") as m_doc2,
-            patch("devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")),
+            patch(
+                "devfactory.orchestrator.pipeline.build_traceability_matrix", return_value=([], "")
+            ),
         ):
             m_dev2.return_value.run.return_value = _make_outcome(tokens=1200)
             m_tst2.return_value.run.return_value = _make_outcome(
@@ -232,14 +238,16 @@ class TestPipelineRoutingAndReport:
             return mock_p
 
         with patch("factory.FactoryPipeline", side_effect=_fake_pipeline):
-            rc = factory_cli_main([
-                "run",
-                "Build a CLI",
-                "--base-dir",
-                str(tmp_path),
-                "--stage-models",
-                "requirements=openai/gpt-oss-120b,documentation=openai/gpt-oss-20b",
-            ])
+            rc = factory_cli_main(
+                [
+                    "run",
+                    "Build a CLI",
+                    "--base-dir",
+                    str(tmp_path),
+                    "--stage-models",
+                    "requirements=openai/gpt-oss-120b,documentation=openai/gpt-oss-20b",
+                ]
+            )
 
         assert rc == 0
         out = capsys.readouterr().out
@@ -312,3 +320,75 @@ class TestBenchmarkEstimatorAndQuotaHeaders:
         assert info_429["remaining_tokens"] == 900
         # Silence unused import lint while confirming helper availability
         assert isinstance(_make_outcome(), AgentOutcome)
+
+    def test_cli_resume_flag_with_and_without_run_subcommand(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        target_id = "run_job_portal_example_123"
+        run_dir = tmp_path / target_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "state.json").write_text(
+            json.dumps({"run_id": target_id, "idea": "Job Portal System"}),
+            encoding="utf-8",
+        )
+
+        captured_cfgs = []
+
+        def _fake_pipeline(config, store, app_config, llm_client):
+            captured_cfgs.append(config)
+            mock_p = MagicMock()
+            mock_state = MagicMock()
+            mock_state.status = "completed"
+            mock_state.total_duration = 1.0
+            mock_state.total_tokens = 100
+            mock_state.total_iterations = 1
+            mock_state.stop_reason = None
+            mock_p.run.return_value = mock_state
+            return mock_p
+
+        with patch("factory.FactoryPipeline", side_effect=_fake_pipeline):
+            rc1 = factory_cli_main(
+                [
+                    "--resume",
+                    "--run-id",
+                    target_id,
+                    "--model",
+                    "openai/gpt-oss-120b",
+                    "--base-dir",
+                    str(tmp_path),
+                ]
+            )
+            rc2 = factory_cli_main(
+                [
+                    "--resume",
+                    target_id,
+                    "--model",
+                    "openai/gpt-oss-20b",
+                    "--base-dir",
+                    str(tmp_path),
+                ]
+            )
+            rc3 = factory_cli_main(
+                [
+                    "run",
+                    "--resume",
+                    "--run-id",
+                    target_id,
+                    "--base-dir",
+                    str(tmp_path),
+                ]
+            )
+            rc4 = factory_cli_main(["--resume"])
+
+        assert rc1 == 0
+        assert rc2 == 0
+        assert rc3 == 0
+        assert rc4 == 1
+        assert captured_cfgs[0].run_id == target_id
+        assert captured_cfgs[0].resume is True
+        assert captured_cfgs[0].idea == "Job Portal System"
+        assert captured_cfgs[0].model_name == "openai/gpt-oss-120b"
+        assert captured_cfgs[0].use_stage_routing is False
+        assert captured_cfgs[1].run_id == target_id
+        assert captured_cfgs[1].model_name == "openai/gpt-oss-20b"
+        assert captured_cfgs[2].run_id == target_id
+        assert captured_cfgs[2].use_stage_routing is True

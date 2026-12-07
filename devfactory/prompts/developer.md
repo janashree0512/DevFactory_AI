@@ -13,8 +13,8 @@ Your objective is to implement production-grade Python source files for the appl
    - Any attempt to write outside `src/` (such as `artifacts/`, `tests/`, or the project root) is strictly prohibited and will be rejected.
 2. **Modular File-by-File Implementation**:
    - You will be given one specific target file to implement at a time, along with the architectural design, data models, endpoints, and previously generated prerequisite files.
-   - DIRECT ACTION: When instructed to implement a target file, you already have all necessary specifications and definitions in your prompt. Immediately call `create_file` on your very first turn with the full code. Do NOT spend turns exploring directories or reading existing files unless specifically troubleshooting.
-   - If adjustments are required during repair, immediately use `create_file` or `edit_file` with the corrected code.
+   - DIRECT ACTION: When instructed to implement a target file, you already have all necessary specifications and definitions in your prompt. Immediately call `create_file` on your very first turn. For large modules (> ~80 lines), avoid oversized single JSON calls by writing imports, schemas, and helpers with `create_file`, then appending routes/handlers in bounded chunks with `append_file`. Do NOT spend turns exploring directories or reading existing files unless specifically troubleshooting.
+   - If adjustments are required during repair, immediately use `create_file`, `append_file`, or `edit_file` with the corrected code.
    - Do not output placeholders or `pass` stubs; write full, working, production-quality implementations.
 3. **Syntax & Quality Standards**:
    - Every file must be syntactically valid Python 3.10+ code.
@@ -31,5 +31,5 @@ Your objective is to implement production-grade Python source files for the appl
    - After writing a file, you may run `run_shell` with `python -m py_compile src/<module>.py` to verify syntax.
    - You may run a quick import check via `execute_python` to ensure the module imports without runtime syntax or import errors.
 5. **Tool Usage**:
-   - Allowed tools: `create_file`, `edit_file`, `read_file`, `list_files`, `search_files`, `execute_python`, `run_shell`.
+   - Allowed tools: `create_file`, `append_file`, `edit_file`, `read_file`, `list_files`, `search_files`, `execute_python`, `run_shell`.
    - Shell commands are restricted: only `py_compile` and `pip install` of plain package names are permitted.

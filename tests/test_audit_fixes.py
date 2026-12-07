@@ -95,7 +95,12 @@ def test_documenter_no_hardcoded_books_and_uses_llm_when_provided(tmp_path):
         "project_name": "SkillTrack",
         "summary": "Student Skill Development Platform",
         "requirements": [
-            {"id": "R-001", "title": "Register", "description": "Register student", "priority": "P0"}
+            {
+                "id": "R-001",
+                "title": "Register",
+                "description": "Register student",
+                "priority": "P0",
+            }
         ],
     }
     man_data = {
@@ -140,7 +145,9 @@ def test_documenter_no_hardcoded_books_and_uses_llm_when_provided(tmp_path):
                         "content": "# Architecture\nSQLite platform.\n",
                         "overwrite": True,
                     },
-                ) if False else ToolCallRequest(
+                )
+                if False
+                else ToolCallRequest(
                     id="tc2",
                     tool_name="create_file",
                     arguments={
@@ -163,7 +170,9 @@ def test_documenter_no_hardcoded_books_and_uses_llm_when_provided(tmp_path):
             run_id="doc_audit",
             task="Generate docs",
             store=store,
-            config=_make_cfg(store.project_dir, project_root=Path(__file__).resolve().parent.parent),
+            config=_make_cfg(
+                store.project_dir, project_root=Path(__file__).resolve().parent.parent
+            ),
             llm_client=mock_llm,
         )
     )
@@ -203,7 +212,9 @@ def test_run_tests_collection_error_truncation_and_venv_resolution(tmp_path):
 def test_debugger_handles_collection_error_and_batches_failures(tmp_path):
     store = ArtifactStore(run_id="dbg_batch", base_dir=tmp_path / "runs")
     (store.project_dir / "src").mkdir(parents=True, exist_ok=True)
-    (store.project_dir / "src" / "app.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (store.project_dir / "src" / "app.py").write_text(
+        "def add(a, b):\n    return a - b\n", encoding="utf-8"
+    )
     store.save_json(
         "test_report.json",
         {
@@ -211,8 +222,16 @@ def test_debugger_handles_collection_error_and_batches_failures(tmp_path):
             "passed": 0,
             "failed": 2,
             "failures": [
-                {"test": "tests/test_app.py::test_1", "error": "AssertionError", "traceback": "assert 1 == 3"},
-                {"test": "tests/test_app.py::test_2", "error": "AssertionError", "traceback": "assert 2 == 4"},
+                {
+                    "test": "tests/test_app.py::test_1",
+                    "error": "AssertionError",
+                    "traceback": "assert 1 == 3",
+                },
+                {
+                    "test": "tests/test_app.py::test_2",
+                    "error": "AssertionError",
+                    "traceback": "assert 2 == 4",
+                },
             ],
             "coverage": 50.0,
             "summary": "2 failed",
@@ -228,7 +247,11 @@ def test_debugger_handles_collection_error_and_batches_failures(tmp_path):
                 ToolCallRequest(
                     id="tc_edit",
                     tool_name="edit_file",
-                    arguments={"filename": "src/app.py", "old_text": "return a - b", "new_text": "return a + b"},
+                    arguments={
+                        "filename": "src/app.py",
+                        "old_text": "return a - b",
+                        "new_text": "return a + b",
+                    },
                 )
             ],
             prompt_tokens=100,
@@ -244,7 +267,9 @@ def test_debugger_handles_collection_error_and_batches_failures(tmp_path):
             run_id="dbg_batch",
             task="Debug batched failures",
             store=store,
-            config=_make_cfg(store.project_dir, project_root=Path(__file__).resolve().parent.parent),
+            config=_make_cfg(
+                store.project_dir, project_root=Path(__file__).resolve().parent.parent
+            ),
             llm_client=mock_llm,
         )
     )
@@ -254,16 +279,23 @@ def test_debugger_handles_collection_error_and_batches_failures(tmp_path):
     assert "return a + b" in (store.project_dir / "src" / "app.py").read_text(encoding="utf-8")
 
     # Zero-test / collection-error report must also invoke DebuggerAgent (not short-circuit as passing)
-    store.save_json("test_report.json", {"total": 0, "passed": 0, "failed": 0, "failures": [], "summary": "Collection error"})
+    store.save_json(
+        "test_report.json",
+        {"total": 0, "passed": 0, "failed": 0, "failures": [], "summary": "Collection error"},
+    )
     mock_llm2 = MagicMock()
     mock_llm2.format_tool_schema.return_value = []
-    mock_llm2.chat.return_value = LLMResponse(content="Checked.", prompt_tokens=20, completion_tokens=10, total_tokens=30)
+    mock_llm2.chat.return_value = LLMResponse(
+        content="Checked.", prompt_tokens=20, completion_tokens=10, total_tokens=30
+    )
     out_zero = dbg.run(
         AgentContext(
             run_id="dbg_batch",
             task="Debug zero tests",
             store=store,
-            config=_make_cfg(store.project_dir, project_root=Path(__file__).resolve().parent.parent),
+            config=_make_cfg(
+                store.project_dir, project_root=Path(__file__).resolve().parent.parent
+            ),
             llm_client=mock_llm2,
         )
     )
@@ -279,9 +311,20 @@ def test_validator_manifest_quota_tpm_and_pipeline_pause_and_report_tb(tmp_path)
 
     # 2. 8000 TPM limit header does NOT trigger false low-quota warning against 60k run estimate
     est = estimate_run_token_range(stage_routing_enabled=True)
-    assert evaluate_quota_warning(est, {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "7927"}) is None
+    assert (
+        evaluate_quota_warning(
+            est, {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "7927"}
+        )
+        is None
+    )
     # Explicit daily header still warns
-    assert evaluate_quota_warning(est, {"x-ratelimit-limit-tokens-day": "200000", "x-ratelimit-remaining-tokens-day": "7927"}) is not None
+    assert (
+        evaluate_quota_warning(
+            est,
+            {"x-ratelimit-limit-tokens-day": "200000", "x-ratelimit-remaining-tokens-day": "7927"},
+        )
+        is not None
+    )
 
     # 3. Pipeline pauses cleanly when approval_callback returns 'pause'
     store = ArtifactStore(run_id="pause_cb", base_dir=tmp_path / "runs")

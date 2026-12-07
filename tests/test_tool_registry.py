@@ -24,7 +24,7 @@ def test_config(tmp_path):
         workspace_dir=workspace,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=30
+        max_history_messages=30,
     )
 
 
@@ -38,9 +38,7 @@ class TestToolRegistry:
             return {"success": True, "sum": a + b}
 
         registry.register(
-            name="adder",
-            description="Adds two integers together.",
-            func=custom_adder
+            name="adder", description="Adds two integers together.", func=custom_adder
         )
 
         tools = registry.list_tools()
@@ -118,16 +116,12 @@ class TestDefaultRegistryIntegration:
             "create_file",
             filename="main.py",
             content="print('Dispatched via Registry!')",
-            approved=True
+            approved=True,
         )
         assert create_res["success"] is True
 
         # 2. Execute the script via registry dispatch
-        exec_res = registry.dispatch(
-            "execute_python",
-            filename="main.py",
-            approved=True
-        )
+        exec_res = registry.dispatch("execute_python", filename="main.py", approved=True)
         assert exec_res["success"] is True
         assert exec_res["exit_code"] == 0
         assert "Dispatched via Registry!" in exec_res["stdout"]

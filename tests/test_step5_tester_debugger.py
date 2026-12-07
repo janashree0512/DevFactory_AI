@@ -40,14 +40,14 @@ def run_env(tmp_path):
         workspace_dir=store.project_dir,
         project_root=tmp_path,
         max_tool_output_chars=4000,
-        max_history_messages=15
+        max_history_messages=15,
     )
     return {
         "run_id": run_id,
         "store": store,
         "event_logger": event_logger,
         "config": cfg,
-        "tmp_path": tmp_path
+        "tmp_path": tmp_path,
     }
 
 
@@ -68,7 +68,7 @@ class TestStep5TesterDebugger:
             "create_file",
             filename="src/malicious_patch.py",
             content="# Unauthorized source modification\n",
-            approved=True
+            approved=True,
         )
         assert res["success"] is False
         assert "Permission denied" in res["error"]
@@ -89,7 +89,7 @@ class TestStep5TesterDebugger:
             "create_file",
             filename="tests/test_hacked.py",
             content="def test_hacked(): assert True\n",
-            approved=True
+            approved=True,
         )
         assert res["success"] is False
         assert "Permission denied" in res["error"]
@@ -113,7 +113,7 @@ class TestStep5TesterDebugger:
         disp = debugger.file_dispute(
             test_name="test_disputed",
             reasoning="Test expects 2 instead of 1 based on R-001 specification.",
-            store=store
+            store=store,
         )
         assert disp["test"] == "test_disputed"
         assert disp["status"] == "pending_tester_review"
@@ -128,7 +128,9 @@ class TestStep5TesterDebugger:
         # 2. Tester reviews and resolves the dispute
         mock_llm = MagicMock()
         mock_llm.format_tool_schema.return_value = []
-        mock_llm.chat.return_value = MagicMock(content="Dispute accepted. Test updated.", tool_calls=[])
+        mock_llm.chat.return_value = MagicMock(
+            content="Dispute accepted. Test updated.", tool_calls=[]
+        )
 
         scoped_reg = tester.build_scoped_registry(cfg)
         reviewed = tester.review_disputed_tests(
@@ -136,7 +138,7 @@ class TestStep5TesterDebugger:
             store=store,
             agent_config=cfg,
             scoped_registry=scoped_reg,
-            llm_client=mock_llm
+            llm_client=mock_llm,
         )
         assert len(reviewed) == 1
         assert reviewed[0]["status"] == "resolved"
@@ -151,7 +153,7 @@ class TestStep5TesterDebugger:
         tests_dir.mkdir(parents=True, exist_ok=True)
         (tests_dir / "test_broken.py").write_text(
             "def test_always_fails():\n    assert False, 'Deliberate test failure'\n",
-            encoding="utf-8"
+            encoding="utf-8",
         )
 
         ctx = AgentContext(
@@ -160,7 +162,7 @@ class TestStep5TesterDebugger:
             store=store,
             config=cfg,
             llm_client=MagicMock(),
-            state={"generate_tests": False}
+            state={"generate_tests": False},
         )
 
         loop_result = run_test_debug_loop(ctx, max_cycles=3, min_coverage=70.0)
@@ -179,16 +181,18 @@ class TestStep5TesterDebugger:
         # Create passing module in src/ and passing test in tests/
         src_dir = store.project_dir / "src"
         src_dir.mkdir(parents=True, exist_ok=True)
-        (src_dir / "math_ops.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+        (src_dir / "math_ops.py").write_text(
+            "def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8"
+        )
 
         tests_dir = store.project_dir / "tests"
         tests_dir.mkdir(parents=True, exist_ok=True)
         (tests_dir / "test_math.py").write_text(
             "from src.math_ops import add\n\n"
             "def test_r001_addition():\n"
-            "    \"\"\"[R-001] Verify addition.\"\"\"\n"
+            '    """[R-001] Verify addition."""\n'
             "    assert add(2, 3) == 5\n",
-            encoding="utf-8"
+            encoding="utf-8",
         )
 
         ctx = AgentContext(
@@ -197,7 +201,7 @@ class TestStep5TesterDebugger:
             store=store,
             config=cfg,
             llm_client=MagicMock(),
-            state={"generate_tests": False}
+            state={"generate_tests": False},
         )
 
         loop_result = run_test_debug_loop(ctx, max_cycles=3, min_coverage=70.0)
@@ -223,7 +227,7 @@ class TestStep5TesterDebugger:
             passed=9,
             failed=1,
             failures=[{"test": "test_auth", "error": "AssertionError"}],
-            coverage=90.0
+            coverage=90.0,
         )
         res_fail = evaluate_gate_g4(failing_report, min_coverage=70.0)
         assert res_fail.passed is False

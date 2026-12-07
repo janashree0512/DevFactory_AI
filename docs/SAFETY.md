@@ -21,7 +21,7 @@ DevFactory AI and CodeMate AI are **local autonomous agents** that read and writ
 All file tool operations call `resolve_safe_path(target, workspace_dir)` before any I/O.
 
 ```python
-resolved_target.relative_to(resolved_workspace)   # raises ValueError → PermissionError
+resolved_target.relative_to(resolved_workspace)  # raises ValueError → PermissionError
 ```
 
 **Bypass path**: An attacker would need to place a symlink inside `workspace_dir` pointing outside it. This is **not** defended against at the Python level; filesystem-level sandboxing (e.g., Docker) is recommended for untrusted inputs.
